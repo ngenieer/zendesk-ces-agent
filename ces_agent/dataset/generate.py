@@ -15,12 +15,14 @@ import argparse
 import csv
 import json
 import random
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
+from dotenv import load_dotenv
 
 from ..facts import compute_facts, parse_ts
 from . import templates as T
@@ -76,9 +78,10 @@ def sample_scenarios(cfg: dict, rng: random.Random) -> list[Scenario]:
 # ---------------------------------------------------------------------------------- structure
 
 class Builder:
-    def __init__(self, now: datetime, rng: random.Random, renderer):
+    def __init__(self, now: datetime, rng: random.Random, renderer, text_rng: random.Random):
         self.now = now
         self.rng = rng
+        self.text_rng = text_rng  # separate stream: changing the renderer never changes structure
         self.renderer = renderer
         self.users: list[dict] = []
         self.orgs: list[dict] = []
@@ -89,6 +92,9 @@ class Builder:
         for a in T.AGENTS:
             self.agents.append(self._add_user(a["name"], "agent", team=a["team"]))
         self._used_shops: set[str] = set()
+
+    def _render(self, brief: CommentBrief) -> str:
+        return self.renderer.render(brief, self.text_rng)
 
     # ids ---------------------------------------------------------------
     def _add_user(self, name: str, role: str, **extra) -> dict:
@@ -165,14 +171,14 @@ class Builder:
         agent = self._agent(T.TOPIC_TEAM[topic])
         channel = self.rng.choice(CURRENT_CHANNELS)
         base = dict(issue=issue, customer=requester["name"], shop=shop, language=language)
-        c1 = self.renderer.render(CommentBrief(kind="prior_customer", is_repeat_of_prior=repeat, **base), self.rng)
+        c1 = self._render(CommentBrief(kind="prior_customer", is_repeat_of_prior=repeat, **base))
         t1 = created + timedelta(hours=self.rng.uniform(0.5, 6))
-        c2 = self.renderer.render(CommentBrief(kind="prior_agent_fix", agent=agent["name"], team=agent["team"], **base), self.rng)
+        c2 = self._render(CommentBrief(kind="prior_agent_fix", agent=agent["name"], team=agent["team"], **base))
         comments = [self._comment(requester, c1, created, channel=channel), self._comment(agent, c2, t1)]
         end = t1
         if self.rng.random() < 0.6:
             end = t1 + timedelta(hours=self.rng.uniform(0.2, 3))
-            c3 = self.renderer.render(CommentBrief(kind="prior_customer_thanks", **base), self.rng)
+            c3 = self._render(CommentBrief(kind="prior_customer_thanks", **base))
             comments.append(self._comment(requester, c3, end, channel=channel))
         subject = self.rng.choice(T.ISSUE_TEXT[issue]["subject"])
         audits = [self._assign_audit(created + timedelta(minutes=5), None, agent)]
@@ -233,7 +239,7 @@ class Builder:
         times = sorted(current_created + (end - current_created) * ((i + 1) / (n + 1)) for i in range(n))
         times = [max(t, current_created + timedelta(minutes=5)) for t in times]  # initial comment stays first
 
-        comments = [self._comment(requester, self.renderer.render(initial, rng), current_created, channel=channel)]
+        comments = [self._comment(requester, self._render(initial), current_created, channel=channel)]
         audits = []
         assignee = self._agent("Customer Care")
         audits.append(self._assign_audit(current_created + timedelta(minutes=3), None, assignee))
@@ -244,7 +250,7 @@ class Builder:
         nudge_i = 0
         for slot, at in zip(slots, times):
             if slot == "ack":
-                body = self.renderer.render(CommentBrief(kind="agent_ack", agent=assignee["name"], team=assignee["team"], **base), rng)
+                body = self._render(CommentBrief(kind="agent_ack", agent=assignee["name"], team=assignee["team"], **base))
                 comments.append(self._comment(assignee, body, at))
             elif slot == "handoff":
                 next_team = team_path[hand_i % len(team_path)]
@@ -252,15 +258,15 @@ class Builder:
                     next_team = "Technical Support L2" if assignee["team"] != "Technical Support L2" else T.TOPIC_TEAM[topic]
                 new = self._agent(next_team, exclude=assignee)
                 if rng.random() < 0.5:
-                    note = self.renderer.render(CommentBrief(kind="internal_note", agent=assignee["name"], team=assignee["team"],
-                                                             next_team=new["team"], **base), rng)
+                    note = self._render(CommentBrief(kind="internal_note", agent=assignee["name"], team=assignee["team"],
+                                                             next_team=new["team"], **base))
                     comments.append(self._comment(assignee, note, at - timedelta(minutes=2), public=False))
                 else:
-                    out = self.renderer.render(CommentBrief(kind="agent_handoff_out", agent=assignee["name"],
-                                                            team=assignee["team"], next_team=new["team"], **base), rng)
+                    out = self._render(CommentBrief(kind="agent_handoff_out", agent=assignee["name"],
+                                                            team=assignee["team"], next_team=new["team"], **base))
                     comments.append(self._comment(assignee, out, at - timedelta(minutes=2)))
                 audits.append(self._assign_audit(at, assignee, new))
-                intro = self.renderer.render(CommentBrief(kind="agent_handoff_in", agent=new["name"], team=new["team"], **base), rng)
+                intro = self._render(CommentBrief(kind="agent_handoff_in", agent=new["name"], team=new["team"], **base))
                 comments.append(self._comment(new, intro, at + timedelta(hours=rng.uniform(1, 20)) if at + timedelta(hours=20) < self.now else at + timedelta(minutes=10)))
                 assignee = new
                 hand_i += 1
@@ -271,7 +277,7 @@ class Builder:
                 brief = CommentBrief(kind="customer_follow_up", repeated_explanation=rep_here, extra={"n": nudge_i}, **base)
                 used = {c["body"] for c in comments}
                 for _ in range(50):  # never repeat the exact same follow-up text in one ticket
-                    body = self.renderer.render(brief, rng)
+                    body = self._render(brief)
                     if body not in used:
                         break
                 comments.append(self._comment(requester, body, at, channel=channel))
@@ -369,7 +375,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default="data")
     ap.add_argument("--text", choices=["template", "llm"], default="template")
     ap.add_argument("--seed", type=int, default=None, help="override seed from scenarios.yaml")
+    ap.add_argument("--workers", type=int, default=8, help="parallel LLM calls (--text llm)")
     args = ap.parse_args(argv)
+    load_dotenv()
 
     cfg = yaml.safe_load(Path(args.scenarios).read_text())
     seed = args.seed if args.seed is not None else cfg["seed"]
@@ -378,11 +386,24 @@ def main(argv: list[str] | None = None) -> None:
     scenarios = sample_scenarios(cfg, random.Random(seed))
     # text rng is separate so switching renderer never changes structure or labels
     struct_rng = random.Random(seed + 1)
-    builder = Builder(now, struct_rng, make_renderer(args.text))
+    renderer = make_renderer(args.text)
     order = list(range(len(scenarios)))
     struct_rng.shuffle(order)  # interleave archetypes in time / id order
-    for i in order:
-        builder.build(scenarios[i])
+
+    def build_all(r):
+        b = Builder(now, random.Random(seed + 1 + 1000), r, random.Random(seed + 2))
+        for i in order:
+            b.build(scenarios[i])
+        return b
+
+    t0 = time.monotonic()
+    if args.text == "llm":
+        # pass 1 collects every brief, the briefs are rendered in parallel into the cache,
+        # pass 2 rebuilds the identical structure reading text from the cache
+        build_all(renderer.collector())
+        renderer.render_pending(workers=args.workers)
+    builder = build_all(renderer)
+    elapsed = time.monotonic() - t0
 
     builder.tickets.sort(key=lambda t: t["created_at"])
     next_id = 41_000
@@ -417,6 +438,13 @@ def main(argv: list[str] | None = None) -> None:
                         sc.gold.topic, sc.gold.secondary_topic or "", sc.gold.urgency, sc.gold.effort_points,
                         fd["issue"], fd["secondary_issue"] or "", *[fd[k] for k in FACTOR_KEYS], sc.unrelated_history])
     summary = summarize(list(scenarios_by_ticket.values()))
+    gen_line = f"\nText mode: `{args.text}`. Generation time: {elapsed:.1f}s."
+    if args.text == "llm":
+        st = renderer.stats
+        gen_line += (f" Model `{renderer.model}`: {st['calls']} API calls this run, {st['cache_hits']} cache hits, "
+                     f"{st['input_tokens']:,} input / {st['output_tokens']:,} output tokens, "
+                     f"cost ${st['cost_usd']:.3f} (this run; cached briefs cost nothing).")
+    summary += gen_line + "\n"
     (out / "dataset_summary.md").write_text(summary)
 
     print(summary)

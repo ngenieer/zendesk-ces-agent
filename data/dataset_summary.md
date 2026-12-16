@@ -34,3 +34,5 @@ Gold labels come from the rules in `labeling_rules.md`, not from an LLM. They re
 | quiet_structural_effort | 3 | [6, 6, 6] |
 | text_only_effort | 3 | [6, 6, 6] |
 | two_topics | 5 | [1, 2, 2, 4, 7] |
+
+Text mode: `template`. Generation time: 0.0s.

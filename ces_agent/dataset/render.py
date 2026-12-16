@@ -15,10 +15,13 @@ import hashlib
 import json
 import os
 import random
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import templates as T
+from ..pricing import cost_usd
 from .labeling import ISSUES
 
 
@@ -142,10 +145,32 @@ class LLMRenderer:
         import anthropic  # optional dependency: uv sync --extra llm
 
         self.client = anthropic.Anthropic()
-        self.model = model or os.environ.get("CES_MODEL", "claude-sonnet-5-5")
+        self.model = model or os.environ.get("CES_MODEL") or "claude-sonnet-5-5"
         self.cache_dir = cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.fallback = TemplateRenderer()
+        self.stats = {"calls": 0, "cache_hits": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+        self._pending: dict[str, CommentBrief] = {}
+        self._lock = threading.Lock()
+
+    def _uses_llm(self, b: CommentBrief) -> bool:
+        # Agent boilerplate and one-line thanks stay templated: no effort cues, saves tokens.
+        return b.kind.startswith("customer") or b.kind == "prior_customer"
+
+    def _path(self, b: CommentBrief) -> Path:
+        return self.cache_dir / f"{self.model}-{b.key()}.json"
+
+    def collector(self) -> "_Collector":
+        """A renderer that records which briefs need LLM text and returns placeholders."""
+        return _Collector(self)
+
+    def render_pending(self, workers: int = 8) -> None:
+        todo = [b for b in self._pending.values() if not self._path(b).exists()]
+        self.stats["cache_hits"] += len(self._pending) - len(todo)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            for fut in as_completed([ex.submit(self._call, b) for b in todo]):
+                fut.result()
+        self._pending.clear()
 
     def _instructions(self, b: CommentBrief) -> dict:
         must, must_not = [], []
@@ -170,12 +195,14 @@ class LLMRenderer:
         return {"must_convey": must, "must_not_convey": must_not}
 
     def render(self, b: CommentBrief, rng: random.Random) -> str:
-        # Agent boilerplate stays templated: it carries no effort cues and costs tokens.
-        if not b.kind.startswith("customer") and b.kind != "prior_customer":
+        if not self._uses_llm(b):
             return self.fallback.render(b, rng)
-        path = self.cache_dir / f"{self.model}-{b.key()}.json"
-        if path.exists():
-            return json.loads(path.read_text())["body"]
+        path = self._path(b)
+        if not path.exists():
+            self._call(b)
+        return json.loads(path.read_text())["body"]
+
+    def _call(self, b: CommentBrief) -> None:
         brief = {
             "comment_kind": b.kind,
             "author": b.customer,
@@ -205,12 +232,29 @@ class LLMRenderer:
             },
             messages=[{"role": "user", "content": json.dumps(brief, ensure_ascii=False)}],
         )
-        if resp.stop_reason == "refusal":
-            raise RuntimeError(f"model refused brief {b.key()}")
+        if resp.stop_reason != "end_turn":
+            raise RuntimeError(f"brief {b.key()}: unexpected stop_reason {resp.stop_reason}")
         text = next(blk.text for blk in resp.content if blk.type == "text")
         body = json.loads(text)["body"].strip()
-        path.write_text(json.dumps({"brief": brief, "body": body}, ensure_ascii=False, indent=1))
-        return body
+        self._path(b).write_text(json.dumps({"brief": brief, "body": body}, ensure_ascii=False, indent=1))
+        with self._lock:
+            self.stats["calls"] += 1
+            self.stats["input_tokens"] += resp.usage.input_tokens
+            self.stats["output_tokens"] += resp.usage.output_tokens
+            self.stats["cost_usd"] += cost_usd(self.model, resp.usage.input_tokens, resp.usage.output_tokens)
+
+
+class _Collector:
+    """Pass-1 stand-in for LLMRenderer: same rng consumption, placeholder text."""
+
+    def __init__(self, owner: LLMRenderer):
+        self.owner = owner
+
+    def render(self, b: CommentBrief, rng: random.Random) -> str:
+        if not self.owner._uses_llm(b):
+            return self.owner.fallback.render(b, rng)
+        self.owner._pending[b.key()] = b
+        return f"<pending {b.key()}>"
 
 
 def make_renderer(mode: str) -> TemplateRenderer | LLMRenderer:
