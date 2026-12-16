@@ -445,6 +445,12 @@ def main(argv: list[str] | None = None) -> None:
                      f"{st['input_tokens']:,} input / {st['output_tokens']:,} output tokens, "
                      f"cost ${st['cost_usd']:.3f} (this run; cached briefs cost nothing).")
     summary += gen_line + "\n"
+    if args.text == "llm" and renderer.stats["calls"]:
+        log = out / "generation_log.md"
+        if not log.exists():
+            log.write_text("# LLM text generation log\n\nOne line per run that made API calls (cache hits are free).\n\n")
+        with log.open("a") as fh:
+            fh.write(f"- {datetime.now().astimezone():%Y-%m-%d %H:%M} seed={seed}:{gen_line.strip()[len('Text mode: `llm`. '):]}\n")
     (out / "dataset_summary.md").write_text(summary)
 
     print(summary)
