@@ -15,13 +15,14 @@ CUE_PATTERNS: dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "channel_switches": re.compile(
-        r"\b(call(ed|ing)? (your|the|support)|called twice|try to call|tri(ed|ying) (calling|to call|the chat|chat)|"
-        r"try the chat|on the phone|by phone)",
+        r"\b(phon(e|ed|ing)\b|call(ed|ing)? (your|the|support|you)\b|called twice|try to call|"
+        r"tri(ed|ying) (calling|to call)|(the|your|via|on|live) chat\b|tri(ed|ying)? chat|try the chat)",
         re.IGNORECASE,
     ),
     "repeated_explanation": re.compile(
-        r"\b(explain(ed)? (this|everything|it all|the whole)|explain again|explaining (it|this|everything) again|"
-        r"repeat(ing)? (myself|everything))",
+        r"\b(explain\w*\b[^.!?\n]{0,80}\b(again|several|different|every|each time|from scratch|"
+        r"from the (start|beginning)|already)\b|(second|third|fourth|fifth) time I(\'m| am) explaining|"
+        r"repeat(ing)? (myself|everything)|start(ing)? from (the beginning|scratch))",
         re.IGNORECASE,
     ),
 }

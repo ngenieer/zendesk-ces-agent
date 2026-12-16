@@ -104,3 +104,17 @@ These examples are checked by `tests/test_labeling.py`.
   present, and absent when it is not (`ces_agent/dataset/cues.py`). With `--text llm` a mismatch
   is reported as a warning, because model-written text cannot be checked by regex alone.
 * `tickets.json` contains no label, factor or archetype names.
+
+## Two text versions, one set of labels
+
+* `data/tickets.json` uses Claude-written text (`--text llm`, model `claude-sonnet-5-5`). The
+  model gets a brief per comment ("must convey" / "must not convey" cues) and writes only prose.
+  Responses are cached in `data/.text_cache/` (git-ignored), so a rebuild with the same seed is free.
+* `data/template/tickets.json` uses the offline hand-written templates. It is used for tests and
+  for running without an API key.
+* Ticket structure, ids, timestamps and `gold_labels.csv` are byte-identical between the two
+  versions, because text rendering draws from its own random stream.
+
+Known limitation: `repeated_explanation` can appear in the very first message of a ticket that
+has no earlier tickets. This implies earlier contacts that left no ticket, such as phone calls.
+That is realistic, but a reader could fairly call it ambiguous.
