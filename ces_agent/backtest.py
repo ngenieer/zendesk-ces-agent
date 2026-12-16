@@ -20,6 +20,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .decision import decide
 from .metrics import ces_agreement, confusion, mode_share, percentile, precision_recall
 from .prompt import PROMPT_VERSION, TOPICS, URGENCIES
 from .scorer import Assessment, make_scorer
@@ -198,6 +199,13 @@ def build_report(results: dict[int, list[Assessment]], gold: dict[int, dict], me
         per_run.append([k + 1, len(ids), _pct(a["exact"]), _pct(a["within1"]), f"{a['qwk']:.2f}",
                         _pct(h["precision"]), _pct(h["recall"])])
 
+    # needs-review flag: how much of the decision risk does it catch?
+    review = {t: decide(p[t].ces, p[t].urgency, p[t].confidence).needs_review for t in ok_ids}
+    wrong_dec = [t for t in ok_ids if (p[t].ces >= HIGH) != (int(g[t]["ces"]) >= HIGH)]
+    flagged_share = sum(review.values()) / len(ok_ids)
+    wrong_caught = sum(review[t] for t in wrong_dec)
+    flip_caught = sum(review.get(t, False) for t in flips["high"])
+
     # cost / latency over all calls
     allr = [r for t in results for r in results[t] if r.error is None]
     lat = [r.latency_s for r in allr]
@@ -280,6 +288,9 @@ def build_report(results: dict[int, list[Assessment]], gold: dict[int, dict], me
             [f"Reproducibility: CES identical in all {runs} runs", _pct(1 - len(flips['ces']) / len(multi)) if multi and runs > 1 else "n/a"],
             [f"Reproducibility: high-effort decision identical in all {runs} runs",
              _pct(1 - len(flips['high']) / len(multi)) if multi and runs > 1 else "n/a"],
+            ["Needs-review flag (CES 4-5 or low confidence): share of tickets", _pct(flagged_share)],
+            ["Needs-review flag: wrong high-effort decisions it covers", f"{wrong_caught}/{len(wrong_dec)}"],
+            ["Needs-review flag: decision flips it covers", f"{flip_caught}/{len(flips['high'])}" if runs > 1 else "n/a"],
             ["Cost per ticket (mean, one run)", f"${sum(cost) / len(cost):.4f}" if cost else "n/a"],
             ["Latency per ticket p50 / p95", f"{percentile(lat, .5):.1f}s / {percentile(lat, .95):.1f}s" if lat else "n/a"],
             ["Errors (API / refusals)", str(len(errors))],

@@ -35,4 +35,4 @@ Gold labels come from the rules in `labeling_rules.md`, not from an LLM. They re
 | text_only_effort | 3 | [6, 6, 6] |
 | two_topics | 5 | [1, 2, 2, 4, 7] |
 
-Text mode: `llm`. Generation time: 0.0s. Model `claude-sonnet-5-5`: 0 API calls this run, 233 cache hits, 0 input / 0 output tokens, cost $0.000 (this run; cached briefs cost nothing).
+Text mode: `llm`. Generation time: 59.2s. Model `claude-sonnet-5-5`: 233 API calls this run, 0 cache hits, 158,885 input / 23,153 output tokens, cost $0.549 (this run; cached briefs cost nothing).

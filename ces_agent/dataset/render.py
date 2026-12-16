@@ -41,6 +41,8 @@ class CommentBrief:
     # cues the text MUST convey; everything else must NOT be implied
     outage: bool = False
     not_now: bool = False             # blocking issue, but shop closed / not live yet
+    secondary_not_now: bool = False   # same, for a blocking secondary issue
+    reopen: str | None = None         # date after the reference time, e.g. "Friday 4 December"
     channel_switches: int = 0
     repeated_explanation: bool = False
     mention_prior: int = 0            # number of earlier tickets to mention (0 = don't)
@@ -78,7 +80,7 @@ class TemplateRenderer:
             if b.outage:
                 parts.append(_pick(rng, T.OUTAGE[b.issue][lang]))
             elif b.not_now:
-                parts.append(_pick(rng, T.NOT_NOW[b.issue][lang]))
+                parts.append(_pick(rng, T.NOT_NOW[b.issue][lang]).format(reopen=b.reopen))
             if b.channel_switches:
                 parts.append(_pick(rng, T.CHANNEL_SWITCH[min(b.channel_switches, 2)][lang]))
             if b.repeated_explanation:
@@ -87,6 +89,8 @@ class TemplateRenderer:
             if b.secondary_issue:
                 sec = T.ISSUE_TEXT[b.secondary_issue]
                 sec_body = _pick(rng, sec["body_limited" if lang == "limited" else "body"]).format(shop=b.shop)
+                if b.secondary_not_now:
+                    sec_body += " " + _pick(rng, T.NOT_NOW[b.secondary_issue][lang]).format(reopen=b.reopen)
                 text += "\n\n" + _pick(rng, T.SECONDARY_INTRO[lang]) + " " + sec_body
             close = _pick(rng, T.EMOTION_CLOSE[b.emotion][lang])
             return f"{_pick(rng, T.GREETING[lang])}\n\n{text}\n\n{close}\n{first}\n{b.shop}"
@@ -179,7 +183,10 @@ class LLMRenderer:
         else:
             must_not.append("shop open right now / customers waiting")
         if b.not_now:
-            must.append("the problem was noticed outside opening hours; it must be fixed before they reopen / go live")
+            must.append(f"the shop is currently closed (or not live yet) and reopens / goes live on {b.reopen}; "
+                        "the problem must be fixed before then. Use that date; do not say 'tomorrow'")
+        if b.secondary_not_now:
+            must.append(f"for the second issue too: the shop is closed until {b.reopen}, so it is not blocking sales right now")
         if b.channel_switches:
             must.append(f"the customer already tried {b.channel_switches + 1} contact channels (e.g. phone and chat) without success")
         else:

@@ -225,8 +225,13 @@ class Builder:
         primary_blocking = ISSUES[f.issue].impact == "blocking"
         mention = f.prior_contacts if f.prior_contacts and (sc.trap == "polite_fourth_contact" or rng.random() < 0.6) else 0
         base = dict(issue=f.issue, customer=requester["name"], shop=shop, language=f.language, emotion=f.emotion)
+        secondary_blocking = bool(f.secondary_issue) and ISSUES[f.secondary_issue].impact == "blocking"
+        reopen = None
+        if (primary_blocking or secondary_blocking) and not f.outage_during_hours:
+            reopen = (self.now + timedelta(days=self.text_rng.randint(2, 6))).strftime("%A %-d %B")
         initial = CommentBrief(
-            kind="customer_initial", secondary_issue=f.secondary_issue,
+            kind="customer_initial", secondary_issue=f.secondary_issue, reopen=reopen,
+            secondary_not_now=secondary_blocking and not f.outage_during_hours,
             outage=f.outage_during_hours, not_now=primary_blocking and not f.outage_during_hours,
             channel_switches=f.channel_switches, repeated_explanation=f.repeated_explanation and not rep_in_followup,
             mention_prior=mention, polite=sc.trap == "polite_fourth_contact", **base)

@@ -39,3 +39,31 @@ escalation decisions.
 3. **Policy question for the client.** Is the model wrong in F2, or is the rule too lenient? The
    model treats "one polite follow-up plus ~2 days without a real answer" as friction. A real
    support lead might agree. Only the client's labelled tickets can settle this.
+
+---
+
+# Backtest v1b: run `20261216T2341`, same prompt v1-a481d713, dataset with D1/D2 fixed
+
+Gold labels were byte-identical to v1. Only the text of 19 "blocked, but not right now" tickets
+changed (see the change log in `data/labeling_rules.md`).
+
+| | v1 | v1b |
+|---|---|---|
+| CES within ±1 | 92% | 93% |
+| QWK | 0.88 | 0.88 |
+| High-effort recall / precision | 100% / 69% | 100% / 69% |
+| Escalation rule precision / recall | 62% / 100% | **71%** / 100% |
+| Urgency accuracy | 82% | **86%** |
+| high → urgent errors | 6 | **0** |
+| Escalation decision identical in 3 runs | 92% | 97% |
+| Cost | $1.33 | $1.37 |
+
+D1 fully explained the high → urgent errors. The remaining urgency errors are over-calls
+(normal → high 6, low → high 3), mostly money-adjacent questions read as "owed money". F1/F2
+(normal friction listed as signals, +0.6 bias) are unchanged, as expected with the same prompt.
+
+## Needs-review band
+
+Added `ces_agent/decision.py`: CES 4-5 or low confidence → `needs_review`. In both runs the flag
+covers about 33% of tickets and **all** wrong escalation decisions (10/10, 10/10) and all decision
+flips (7/7, 3/3). See README, "The review band".

@@ -219,14 +219,18 @@ OUTAGE: dict[str, dict[str, list[str]]] = {
     },
 }
 
-# Blocking issues without an ongoing outage (shop closed / not yet live).
+# Blocking issues without an ongoing outage. The text must still be true at the dataset's
+# reference time (when the ticket is scored), so it names a date after that time: {reopen}.
 NOT_NOW: dict[str, dict[str, list[str]]] = {
-    "terminal_wont_boot": {"fluent": ["We noticed it after closing; we start again tomorrow at 7."],
-                           "limited": ["We see this after closing. Tomorrow 7 o'clock we start again."]},
-    "card_reader_declines": {"fluent": ["It started at the end of the day, so we need it fixed before we reopen tomorrow."],
-                             "limited": ["It start at end of day. Please fix before tomorrow morning."]},
-    "go_live_blocked": {"fluent": ["We're planning to start selling next Monday, so we need this sorted before then."],
-                        "limited": ["We start to sell next Monday, need this before."]},
+    "terminal_wont_boot": {"fluent": ["We're closed for renovation until {reopen}, so no customers are affected yet, but it has to work before we reopen.",
+                                      "We're on our annual holiday and reopen on {reopen}; it must be working by then."],
+                           "limited": ["Shop is closed for holiday, we open again {reopen}. Must work before."]},
+    "card_reader_declines": {"fluent": ["We're closed for renovation until {reopen}, so nobody is affected yet, but we need it fixed before we reopen.",
+                                        "We found this while preparing to reopen after our holiday on {reopen}."],
+                             "limited": ["Shop is closed now for renovation, we open {reopen}. Please fix before."]},
+    "go_live_blocked": {"fluent": ["We open our doors for the first time on {reopen}, so we need this sorted before then.",
+                                   "We're planning to start selling on {reopen}, so we need this before then."],
+                        "limited": ["We start to sell on {reopen}, need this before."]},
 }
 
 CHANNEL_SWITCH = {

@@ -37,3 +37,25 @@ The same ticket should get the same score, and two similar tickets should get si
 * **No silent model fallback.** A refusal or API error is stored as an error and the ticket is
   flagged for manual review. Retrying on a different model would mix two scoring behaviours in
   one queue.
+
+### The review band (CES 4-5)
+
+Measured variation is not spread evenly. It clusters at the escalation threshold. In two Sonnet
+backtests (546 assessments in total):
+
+* every ticket whose escalation decision changed between runs had predictions of only 4 and 5;
+* 58 of the 60 wrong escalation decisions were predictions of 5 (the other 2 were 6);
+* no prediction of 4 or lower missed a high-effort ticket.
+
+So a score of 4 or 5, or a `low` confidence, sets `needs_review` (`ces_agent/decision.py`):
+
+| Score | Slack alert | Ticket |
+|---|---|---|
+| CES ≥ 6, or urgent | yes | fields + internal note |
+| CES 5 | yes, marked "please check" | fields + note + tag `ces_needs_review` |
+| CES 4 | no | fields + note + tag `ces_needs_review`, so it shows in the lead's review view |
+| CES ≤ 3 | no | fields + note |
+
+In the backtests the flag covered about a third of tickets and every wrong or unstable escalation
+decision. The band was chosen from the same synthetic data it is evaluated on. Its width must be
+checked again on the client's tickets during shadow mode.

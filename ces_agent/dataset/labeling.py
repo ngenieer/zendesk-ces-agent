@@ -91,8 +91,8 @@ class Factors:
                 raise ValueError(f"{name} must be >= 0")
         if not 0 <= self.emotion <= 3:
             raise ValueError("emotion must be 0..3")
-        if self.outage_during_hours and max_impact(self) != "blocking":
-            raise ValueError("outage_during_hours requires a blocking issue")
+        if self.outage_during_hours and ISSUES[self.issue].impact != "blocking":
+            raise ValueError("outage_during_hours requires a blocking primary issue")
         if self.prior_contacts and self.resolution_delay_days < self.prior_contacts + 1:
             raise ValueError("resolution_delay_days must be >= prior_contacts + 1")
         if self.resolution_delay_days > 21:

@@ -118,3 +118,17 @@ These examples are checked by `tests/test_labeling.py`.
 Known limitation: `repeated_explanation` can appear in the very first message of a ticket that
 has no earlier tickets. This implies earlier contacts that left no ticket, such as phone calls.
 That is realistic, but a reader could fairly call it ambiguous.
+
+## Change log
+
+**2026-12-17: dataset fix D1/D2, found by backtest v1.** Gold labels unchanged; ticket text corrected.
+
+* **D1.** Urgency is judged at the dataset's reference time, when the ticket is scored. The
+  "blocking, but not right now" texts used to say "we reopen tomorrow" in tickets written days
+  earlier. At reference time the shop was open again and still blocked, so the text implied
+  `urgent` while the rule said `high`. These texts now name a reopening or go-live date *after*
+  the reference time (for example "closed for renovation until Friday 4 December").
+* **D2.** A blocking *secondary* issue now states that the shop is closed until that date.
+  Validation also now requires `outage_during_hours` to belong to the primary issue, because
+  only the primary issue is phrased as an outage.
+* The scorer prompt was **not** changed (still `v1-a481d713`).

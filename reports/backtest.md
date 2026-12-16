@@ -1,6 +1,6 @@
 # Backtest report
 
-*Generated 2026-12-17 08:20 KST · scorer `llm` · model `claude-sonnet-5-5` · effort `low` · prompt `v1-a481d713` · dataset `data/tickets.json` (llm text) · 91 tickets × 3 run(s)*
+*Generated 2026-12-17 08:43 KST · scorer `replay of 20261216T2341-claude-sonnet-5-5-low-v1-a481d713.jsonl` · model `claude-sonnet-5-5` · effort `low` · prompt `v1-a481d713` · dataset `data/tickets.json` (llm text) · 91 tickets × 3 run(s)*
 
 > **Read this first.** The tickets are synthetic and the gold labels come from explicit rules (`data/labeling_rules.md`), not from a real support team. The scorer's rubric (`ces_agent/prompt.py`) describes the same effort principles in words, without the point formula. So these numbers show whether the scorer applies a clear effort policy consistently. They do not show agreement with any particular team. That needs the client's own historical tickets (see the checklist at the end).
 
@@ -8,19 +8,22 @@
 
 | metric | value |
 |---|---|
-| CES exact match | 36% |
-| CES within ±1 | 92% |
+| CES exact match | 35% |
+| CES within ±1 | 93% |
 | Quadratic weighted kappa | 0.88 |
 | Mean abs. error / bias (pred − gold) | 0.71 / +0.60 |
 | High effort (CES ≥ 5) precision | 69% (22/32) |
 | High effort (CES ≥ 5) recall | 100% (22/22) |
-| Escalation rule (CES ≥ 5 or urgent) precision / recall | 62% / 100% |
+| Escalation rule (CES ≥ 5 or urgent) precision / recall | 71% / 100% |
 | Topic accuracy (primary topic) | 100% |
-| Urgency accuracy | 82% |
-| Reproducibility: CES identical in all 3 runs | 78% |
-| Reproducibility: high-effort decision identical in all 3 runs | 92% |
-| Cost per ticket (mean, one run) | $0.0049 |
-| Latency per ticket p50 / p95 | 2.9s / 3.8s |
+| Urgency accuracy | 86% |
+| Reproducibility: CES identical in all 3 runs | 81% |
+| Reproducibility: high-effort decision identical in all 3 runs | 97% |
+| Needs-review flag (CES 4-5 or low confidence): share of tickets | 32% |
+| Needs-review flag: wrong high-effort decisions it covers | 10/10 |
+| Needs-review flag: decision flips it covers | 3/3 |
+| Cost per ticket (mean, one run) | $0.0050 |
+| Latency per ticket p50 / p95 | 2.8s / 3.7s |
 | Errors (API / refusals) | 0 |
 
 ![CES confusion](ces_confusion.png)
@@ -30,10 +33,10 @@
 | gold \ predicted | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
 | **1** | 7 | 16 | 4 | 0 | 0 | 0 | 0 |
-| **2** | 0 | 6 | 3 | 2 | 0 | 0 | 0 |
-| **3** | 0 | 0 | 4 | 12 | 1 | 0 | 0 |
+| **2** | 0 | 3 | 7 | 1 | 0 | 0 | 0 |
+| **3** | 0 | 0 | 5 | 11 | 1 | 0 | 0 |
 | **4** | 0 | 0 | 0 | 5 | 9 | 0 | 0 |
-| **5** | 0 | 0 | 0 | 0 | 1 | 6 | 0 |
+| **5** | 0 | 0 | 0 | 0 | 2 | 5 | 0 |
 | **6** | 0 | 0 | 0 | 0 | 0 | 8 | 0 |
 | **7** | 0 | 0 | 0 | 0 | 0 | 5 | 2 |
 
@@ -49,27 +52,26 @@ Predicted CES ≥ 5 but gold < 5. These cost senior attention.
 
 | ticket | gold | pred | trap | gold factors | signals the model listed | model reason |
 |---|---|---|---|---|---|---|
-| #43211 | 4 | 5 | - | 2 handoffs, 3d open, tried other channels, tone 2/3 | channel_switching, multiple_handoffs, long_resolution_time, business_blocked_now | First ticket, but the customer already tried phone and chat without success, then the ticket was handed off twice over 3 days with no fix, only 'taking over' messages. Selling is blocked, though the shop was closed at the time of writing, so urgency is high rather than urgent. |
-| #43522 | 4 | 5 | - | 1 handoffs, 2 follow-ups, 3d open, tried other channels, tone 3/3 | channel_switching, follow_ups, multiple_handoffs, long_resolution_time, business_blocked_now | First ticket (no history), but the customer already tried phone and chat, chased twice on the ticket, waited 3 days, and was transferred to Hardware with no troubleshooting yet. That is several friction points combined, but not a repeat-ticket pattern, so CES 5. The drawer fault is a nuisance rather than a payment block, so urgency is normal. |
-| #43674 | 3 | 5 | - | 2 handoffs, 1 follow-ups, 3d open, tone 2/3 | multiple_handoffs, follow_ups, long_resolution_time, business_blocked_now | First ticket on this problem, but 3 days unresolved with one follow-up and two handoffs (Customer Care -> Onboarding -> Technical Support L2), with no actual troubleshooting yet and go-live blocked. Several friction points combined with a blocked launch put effort at high; no repeat contacts or channel switching. |
-| #43865 | 4 | 5 | - | 1 handoffs, 2 follow-ups, 2d open, re-explained, tone 3/3 | repeated_explanation, follow_ups, multiple_handoffs, long_resolution_time | Customer says they have explained the issue three times to different people, chased twice with no reply for about 38 hours, and was then transferred to Billing, with 2 days unresolved. Several friction points combine, but it is a single ticket with no earlier tickets and no sign of repeated channel switching. Urgency is high because they say they were charged fees that do not match their contract. |
-| #44559 | 4 | 5 | - | 1 earlier tickets, 2 handoffs, 1 follow-ups, 5d open, tone 2/3 | repeat_contact, multiple_handoffs, follow_ups, long_resolution_time, business_blocked_now | Second contact about the same card reader fault, 5 days unresolved, two handoffs and a chasing follow-up with no real progress yet, while card payments are blocked. Shop is closed now but must open tomorrow, so selling is blocked but not at this moment. |
-| #45127 | 4 | 5 | - | 1 earlier tickets, 1 handoffs, 2 follow-ups, 2d open, tone 2/3 | repeat_contact, follow_ups, multiple_handoffs, long_resolution_time, repeated_explanation | Second ticket about the same staff login question (earlier one closed without an answer that worked), plus two follow-ups and one handoff to Onboarding over 2 days still without steps. Strong friction but not business-blocking and no channel switching, so 5 rather than 6. |
-| #45160 | 4 | 5 | two_topics | 1 earlier tickets, 2 handoffs, 1 follow-ups, 4d open, tone 1/3 | repeat_contact, follow_ups, multiple_handoffs, long_resolution_time | Third contact about the unanswered fee question (#42900 closed without a clear answer, then two messages here) over 4 days, plus 2 handoffs across three teams and a follow-up, with no answer yet. The cash drawer fault is a second problem but she did not say she cannot sell, so urgency stays normal. |
-| #45311 | 4 | 5 | - | 1 earlier tickets, 1 handoffs, 2 follow-ups, 6d open, tone 0/3 | repeat_contact, follow_ups, multiple_handoffs, long_resolution_time | Second ticket on the same cash drawer fault after #42489 closed, 6 days unresolved, two unanswered follow-ups in hours and a transfer to Hardware. Several friction points but no evidence of channel switching or re-explaining. The terminal still takes sales and prints, so the business is not blocked. |
-| #45367 | 4 | 5 | - | 1 earlier tickets, 1 handoffs, 1 follow-ups, 8d open, tone 2/3 | repeat_contact, long_resolution_time, follow_ups, multiple_handoffs | Second contact about the same wrong VAT on the invoice after the first ticket was closed unresolved, 8 days open, plus a follow-up and one handoff to Billing. Several moderate friction points together but only one earlier ticket and the shop is not blocked, so high but not extreme; anger is not counted. |
-| #46024 | 4 | 5 | - | 1 earlier tickets, 2 handoffs, 2d open, tone 1/3 | repeat_contact, multiple_handoffs, long_resolution_time | Second contact about the same cash drawer fault, still unresolved after 2 days, and already passed through three teams (2 assignee changes) on this ticket. Selling is not blocked since the terminal works and prints receipts, but the repeat contact plus repeated handoffs make effort high. |
+| #42105 | 4 | 5 | - | 1 handoffs, 8d open, tried other channels, tone 1/3 | channel_switching, long_resolution_time, multiple_handoffs, other | First ticket on this problem, but the customer already tried phone and chat before emailing, has waited 8 days, and was transferred once with only a holding reply since. Old tickets are about unrelated topics (VAT, fees). Several friction points combine, but the shop can still operate, so CES 5 rather than higher. |
+| #43211 | 4 | 5 | - | 2 handoffs, 3d open, tried other channels, tone 2/3 | multiple_handoffs, long_resolution_time, channel_switching, other | First ticket on this problem, but it has been open 3 days with two handoffs (Customer Care -> Hardware -> L2), no substantive help yet, and the customer already tried phone and chat. Selling is blocked but the shop is closed until 7 Dec, so urgency is high rather than urgent. |
+| #43522 | 4 | 5 | - | 1 handoffs, 2 follow-ups, 3d open, tried other channels, tone 3/3 | follow_ups, channel_switching, long_resolution_time, multiple_handoffs | Customer already tried phone and chat before the ticket, chased twice, waited 3 days with no fix, and was transferred once to Hardware. Several combined friction points but a single ticket and no repeated re-explanation, so high rather than extreme effort; the angry tone was not counted. |
+| #43811 | 4 | 5 | - | 1 handoffs, 1 follow-ups, 2d open, tried other channels, re-explained, tone 1/3 | channel_switching, multiple_handoffs, repeated_explanation, follow_ups, long_resolution_time | First ticket on this problem, but the customer already tried phone and chat, was handed from Customer Care to Onboarding, had to re-explain, and has chased once with the issue still unresolved after 2 days. Several friction points combine without a long history, so CES 5; the import failure is not stated to block selling, so urgency is normal. |
+| #43865 | 4 | 5 | - | 1 handoffs, 2 follow-ups, 2d open, re-explained, tone 3/3 | repeated_explanation, follow_ups, multiple_handoffs, long_resolution_time | Customer says this is the third time explaining the same fee issue to different people, plus two unanswered follow-ups, a transfer and about two days open. That is high effort but not yet extreme, since there are no earlier tickets and the shop is still operating. Urgency is high because they say they are being overcharged versus their contract. |
+| #44559 | 4 | 5 | - | 1 earlier tickets, 2 handoffs, 1 follow-ups, 5d open, tone 2/3 | repeat_contact, multiple_handoffs, follow_ups, long_resolution_time, other | Second ticket on the same unresolved card reader fault over 5 days, with 2 handoffs (Care, Hardware, L2) and a chasing follow-up, which together make high effort. Selling is blocked but the shop is closed until 3 December, so urgency is high, not urgent. |
+| #44815 | 3 | 5 | - | 1 earlier tickets, 1 handoffs, 1 follow-ups, 5d open, tone 0/3 | repeat_contact, multiple_handoffs, follow_ups, repeated_explanation, long_resolution_time | Third contact about the same staff login question (earlier closed ticket #42725 plus this ticket and its follow-up) over 5 days, with one handoff to Onboarding and still no substantive answer. Effort is high but not extreme: only one transfer and no sign of other channels or a blocked business. |
+| #45127 | 4 | 5 | - | 1 earlier tickets, 1 handoffs, 2 follow-ups, 2d open, tone 2/3 | repeat_contact, follow_ups, multiple_handoffs, repeated_explanation | This is the second contact about the same staff login problem (earlier ticket closed without a working answer), with two unanswered chasers within hours and a transfer to Onboarding. Several friction points combine, but it spans only about 2 days and the shop is not blocked, so effort is high but not extreme. |
+| #45160 | 4 | 5 | two_topics | 1 earlier tickets, 2 handoffs, 1 follow-ups, 4d open, tone 1/3 | repeat_contact, follow_ups, multiple_handoffs, long_resolution_time | Fee question is a repeat (closed #42900 plus this ticket with a follow-up), 4 days unanswered, and passed through 3 teams with 2 reassignments, with no answer given yet. The older bank verification ticket is unrelated and not counted. The cash drawer not opening is a new second problem; it is a hardware issue and could hinder cash sales, so urgency is high rather than urgent since it is unclear if she can still sell. |
+| #45311 | 4 | 5 | - | 1 earlier tickets, 1 handoffs, 2 follow-ups, 6d open, tone 0/3 | repeat_contact, follow_ups, multiple_handoffs, long_resolution_time | Second ticket on the same cash drawer fault (first one closed without a fix), 6 days unresolved, two chasers within hours and one handoff to Hardware. Several friction points together but no sign of channel switching or re-explaining, so 5 rather than higher. |
 
-## Other misses of 2+ points (6)
+## Other misses of 2+ points (5)
 
 | ticket | gold | pred | trap | gold factors | signals the model listed | model reason |
 |---|---|---|---|---|---|---|
-| #43334 | 2 | 4 | - | 1 handoffs, 1 follow-ups, 3d open, tone 0/3 | long_resolution_time, follow_ups, multiple_handoffs, business_blocked_now | First ticket on this problem, but it has been open 3 days with one transfer to Hardware, one follow-up, and an agent reply that offered no troubleshooting steps. Several moderate friction points plus card payments still failing put effort at moderate, not yet a pattern of repeated failure. |
-| #44285 | 1 | 3 | - | 1 handoffs, 1 follow-ups, 1d open, tone 0/3 | multiple_handoffs, follow_ups, long_resolution_time | First contact on this problem, but one transfer to Billing, one follow-up that restates the question, and nearly two days without a substantive answer (Billing only introduced itself). This is one routing step plus one polite chase, so low-moderate effort. The cancellation request is an admin change with no business impact. |
-| #44295 | 1 | 3 | - | 1 follow-ups, 1d open, tone 1/3 | follow_ups, long_resolution_time, business_blocked_now | First ticket on this problem with one polite follow-up and a generic holding reply, and no resolution after nearly two days. That is one clear friction point, so CES 3; the card payment blockage drives urgency, not effort. |
-| #44360 | 1 | 3 | - | 1 follow-ups, 1d open, tone 0/3 | follow_ups, long_resolution_time | First ticket with no history or handoffs, but the customer had to chase once and has had only a generic acknowledgement after about two days. That is one clear friction point, so CES 3. The offline printer is a malfunction, but the customer did not say they cannot take orders, so urgency stays normal. |
-| #44407 | 2 | 4 | two_topics | 2 handoffs, 1 follow-ups, 1d open, tone 1/3 | follow_ups, multiple_handoffs, long_resolution_time | First contact on the problem but with one chase, two handoffs (Customer Care -> Onboarding -> L2) and no real answer after ~1.5 days, so several moderate friction points without a failure pattern. Staff logins is a how-to and the VAT check is a possible invoice error, so neither blocks selling. |
-| #44550 | 1 | 3 | - | 1 follow-ups, 1d open, tone 0/3 | follow_ups, long_resolution_time | First ticket with no history or handoffs, but one follow-up and no agent reply after about 25 hours add up to one clear friction point (CES 3). The shop opens at 7 and currently only takes cash because the card reader declines every card, so selling is partly blocked now. Card payments can't be taken, so urgency is urgent. |
+| #44285 | 1 | 3 | - | 1 handoffs, 1 follow-ups, 1d open, tone 0/3 | multiple_handoffs, follow_ups, repeated_explanation | First ticket about this problem, but it was transferred once to Billing and the customer had to repeat the same request after a ~21 hour silence from the agent whose reply did not answer the question. That is one routing step plus one follow-up, so some effort but no pattern; the request itself is a low-urgency admin change. |
+| #44295 | 1 | 3 | - | 1 follow-ups, 1d open, tone 1/3 | follow_ups, long_resolution_time | First ticket on this problem with one polite follow-up and about two days without a real answer (only a 'checking with the team' reply), so one to two friction points, no handoffs or repeat contacts. Urgency is high because the shop is closed until 5 December, so card payments are blocked but not right now. |
+| #44360 | 1 | 3 | - | 1 follow-ups, 1d open, tone 0/3 | follow_ups, long_resolution_time | First ticket on this problem with no handoffs, but one polite follow-up and about two days open with only a holding reply from the agent, so one clear friction point. Not stated as blocking sales (receipt printer offline, no mention of being unable to take orders), so urgency is normal. |
+| #44407 | 2 | 4 | two_topics | 2 handoffs, 1 follow-ups, 1d open, tone 1/3 | multiple_handoffs, follow_ups, long_resolution_time | First contact about this problem, but there has been one follow-up, two handoffs (Customer Care -> Onboarding -> Tech L2) and no substantive answer after about 1.5 days, which makes several moderate friction points. The VAT invoice question has not been addressed at all, but neither issue blocks selling, so urgency is normal. |
+| #44944 | 1 | 3 | - | 1 handoffs, 1 follow-ups, 0d open, tone 1/3 | follow_ups, multiple_handoffs | First contact on this problem (the earlier VAT ticket is unrelated) with one polite follow-up and one transfer to the right team, both normal routing friction, and the ticket is under a day old. The menu import is failing but there is no sign sales are blocked, so effort is low-moderate. |
 
 ## Results by case type (run 1)
 
@@ -78,12 +80,12 @@ Predicted CES ≥ 5 but gold < 5. These cost senior attention.
 | case type | n | exact | within ±1 | high-effort decision correct | topic correct | gold → predicted CES |
 |---|---|---|---|---|---|---|
 | Angry tone, first contact (should be low) | 6 | 83% | 100% | 100% | 100% | 1→1, 1→2, 1→1, 1→1, 1→1, 2→2 |
-| Polite tone, 4th contact (should be high) | 5 | 40% | 100% | 100% | 100% | 6→6, 6→6, 5→6, 5→6, 5→6 |
-| Limited English | 5 | 40% | 100% | 100% | 100% | 1→1, 3→3, 7→6, 7→6, 3→4 |
+| Polite tone, 4th contact (should be high) | 5 | 60% | 100% | 100% | 100% | 6→6, 6→6, 5→5, 5→6, 5→6 |
+| Limited English | 5 | 60% | 100% | 100% | 100% | 1→1, 3→3, 7→6, 7→6, 3→3 |
 | Two topics in one ticket | 5 | 20% | 80% | 80% | 100% | 2→2, 2→4, 4→5, 1→2, 7→6 |
 | Quiet ticket passed between teams (high) | 3 | 100% | 100% | 100% | 100% | 6→6, 6→6, 6→6 |
 | Effort visible only in text (high) | 3 | 100% | 100% | 100% | 100% | 6→6, 6→6, 6→6 |
-| Regular tickets (no trap) | 64 | 27% | 91% | 86% | 100% | - |
+| Regular tickets (no trap) | 64 | 22% | 92% | 86% | 100% | - |
 
 ## Topic
 
@@ -98,13 +100,13 @@ Primary-topic accuracy 100%. On the 5 two-topic tickets, the secondary topic was
 
 ## Urgency
 
-Accuracy 82%.
+Accuracy 86%.
 
 | gold \ predicted | low | normal | high | urgent |
 |---|---|---|---|---|
-| **low** | 22 | 3 | 2 | 0 |
-| **normal** | 2 | 21 | 3 | 0 |
-| **high** | 0 | 0 | 25 | 6 |
+| **low** | 22 | 2 | 3 | 0 |
+| **normal** | 1 | 18 | 6 | 1 |
+| **high** | 0 | 0 | 31 | 0 |
 | **urgent** | 0 | 0 | 0 | 7 |
 
 ## Reproducibility (3 independent runs per ticket)
@@ -113,29 +115,29 @@ The current Claude models do not accept `temperature`, so run-to-run variation c
 
 | what changed between runs | tickets | share |
 |---|---|---|
-| CES value | 20 | 22% |
-| high-effort decision (CES ≥ 5 or not) | 7 | 8% |
+| CES value | 17 | 19% |
+| high-effort decision (CES ≥ 5 or not) | 3 | 3% |
 | topic | 0 | 0% |
-| urgency | 8 | 9% |
+| urgency | 10 | 11% |
 
-Tickets whose high-effort decision flipped: #43674 (gold 3, runs [5, 4, 4]), #43811 (gold 4, runs [4, 5, 4]), #43852 (gold 4, runs [4, 5, 5]), #44815 (gold 3, runs [4, 4, 5]), #44878 (gold 3, runs [4, 4, 5]), #45367 (gold 4, runs [5, 4, 5]), #46024 (gold 4, runs [5, 4, 4]).
+Tickets whose high-effort decision flipped: #42105 (gold 4, runs [5, 4, 5]), #43852 (gold 4, runs [4, 5, 5]), #44815 (gold 3, runs [5, 4, 5]).
 
 | run | n | exact | within ±1 | QWK | high-effort precision | high-effort recall |
 |---|---|---|---|---|---|---|
-| 1 | 91 | 36% | 92% | 0.88 | 69% | 100% |
-| 2 | 91 | 40% | 95% | 0.89 | 71% | 100% |
-| 3 | 91 | 38% | 91% | 0.88 | 67% | 100% |
+| 1 | 91 | 35% | 93% | 0.88 | 69% | 100% |
+| 2 | 91 | 35% | 95% | 0.88 | 71% | 100% |
+| 3 | 91 | 38% | 96% | 0.90 | 67% | 100% |
 
 ## Cost and latency
 
 |  | value |
 |---|---|
 | API calls | 273 |
-| Total cost of this backtest | $1.33 |
-| Mean cost per scored ticket | $0.0049 |
-| Tokens in / out (all calls) | 857,913 / 82,796 |
-| Latency p50 / p95 / max | 2.9s / 3.8s / 4.0s |
-| Projected cost for 1,000 tickets / month | $4.88 |
+| Total cost of this backtest | $1.37 |
+| Mean cost per scored ticket | $0.0050 |
+| Tokens in / out (all calls) | 858,432 / 81,990 |
+| Latency p50 / p95 / max | 2.8s / 3.7s / 4.2s |
+| Projected cost for 1,000 tickets / month | $5.02 |
 
 Cost assumes list prices in `ces_agent/pricing.py`. The fixed rubric is sent as a cached system prompt, so most input tokens after the first call are cache reads.
 
