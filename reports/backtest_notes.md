@@ -65,5 +65,6 @@ D1 fully explained the high → urgent errors. The remaining urgency errors are 
 ## Needs-review band
 
 Added `ces_agent/decision.py`: CES 4-5 or low confidence → `needs_review`. In both runs the flag
-covers about 33% of tickets and **all** wrong escalation decisions (10/10, 10/10) and all decision
-flips (7/7, 3/3). See README, "The review band".
+covers about 33% of tickets and, in run 1 of each backtest, all wrong escalation decisions
+(10/10, 10/10) and all decision flips (7/7, 3/3). Across all 546 assessments it covers 58/60 wrong
+decisions; the 2 uncovered ones are predictions of 6 on gold-4 tickets. See README, "The review band".

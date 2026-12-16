@@ -56,6 +56,7 @@ So a score of 4 or 5, or a `low` confidence, sets `needs_review` (`ces_agent/dec
 | CES 4 | no | fields + note + tag `ces_needs_review`, so it shows in the lead's review view |
 | CES ≤ 3 | no | fields + note |
 
-In the backtests the flag covered about a third of tickets and every wrong or unstable escalation
-decision. The band was chosen from the same synthetic data it is evaluated on. Its width must be
+In the backtests the flag covered about a third of tickets, every decision flip, and 58 of the 60
+wrong escalation decisions. The other 2 were predictions of 6 on gold-4 tickets: an alert the
+lead can dismiss, not a missed customer. The band was chosen from the same synthetic data it is evaluated on. Its width must be
 checked again on the client's tickets during shadow mode.
