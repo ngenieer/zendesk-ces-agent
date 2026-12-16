@@ -14,6 +14,26 @@ from typing import Protocol
 
 
 class ZendeskClient(Protocol):
+    """Everything the agent needs from Zendesk. Both adapters return Zendesk-shaped dicts.
+
+    Read side (used by the scorer):
+      get_ticket          ticket + "comments" + "audits" in one dict. The real adapter merges
+                          GET /tickets/{id}, /tickets/{id}/comments and /tickets/{id}/audits.
+      requester_tickets   GET /users/{id}/tickets/requested
+      get_user            GET /users/{id}; for agents, "team" is the name of their group.
+      now                 wall-clock time for the real adapter; the file's reference_time for the fake.
+
+    Write side (stage 2; the real adapter maps these to the REST API):
+      ensure_fields       create the ces_score / ces_topic / ces_urgency ticket fields if missing
+                          (POST /ticket_fields) and return {key: field_id}
+      write_assessment    ONE PUT /tickets/{id}: custom_fields + an internal note (public: false),
+                          so a single audit holds the whole decision.
+
+    Webhook loop guard: write_assessment itself triggers a "ticket updated" event. The webhook
+    handler must ignore updates whose only change came from this integration (same API user,
+    no new public comment), or every score would trigger another score.
+    """
+
     def get_ticket(self, ticket_id: int) -> dict: ...
     def requester_tickets(self, requester_id: int) -> list[dict]: ...
     def get_user(self, user_id: int) -> dict: ...
