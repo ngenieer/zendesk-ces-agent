@@ -1,0 +1,243 @@
+# Scenario definitions for the synthetic ticket dataset.
+#
+# Each archetype states its effort factors explicitly as lists of allowed values. The generator
+# (python -m ces_agent.dataset.generate) samples one value per factor with a fixed seed, rejects
+# combinations that are invalid or whose rule-based CES falls outside `ces_range`, and records the
+# concrete factors of every ticket in data/gold_labels.csv.
+#
+# Gold labels are NEVER produced by an LLM: they are computed from the sampled factors by
+# ces_agent/dataset/labeling.py, as documented in data/labeling_rules.md. `ces_range` only steers
+# sampling so the dataset has the intended mix; it does not set labels.
+#
+# Factor meaning (see labeling_rules.md for points):
+#   prior_contacts         earlier tickets by the same requester about this problem   (structural)
+#   handoffs               assignee changes on the current ticket                     (structural)
+#   follow_ups             extra customer comments on the current ticket              (structural)
+#   resolution_delay_days  days since the first contact about this problem            (structural)
+#   channel_switches       customer says they also tried phone / chat / etc.          (text only)
+#   outage_during_hours    sales blocked right now while the shop is open             (text only)
+#   repeated_explanation   customer says they had to explain it again                 (text only)
+#   emotion                0 calm .. 3 angry; does NOT affect CES                     (text only)
+#   language               fluent | limited English; style only                       (text only)
+
+seed: 42
+reference_time: "2026-12-01T13:00:00+00:00"
+
+# Share of requesters who also have older, unrelated, solved tickets (60-200 days old).
+# These must NOT count as prior contacts; they test that "history" is read with judgement.
+unrelated_history_rate: 0.25
+
+archetypes:
+  # ---------------------------------------------------------------- low effort
+  - id: simple_first_contact
+    trap: null
+    count: 22
+    ces_range: [1, 2]
+    issues: all
+    factors:
+      prior_contacts: [0]
+      handoffs: [0, 1]
+      follow_ups: [0, 1]
+      resolution_delay_days: [0, 1]
+      channel_switches: [0]
+      outage_during_hours: [false, true]
+      repeated_explanation: [false]
+      emotion: [0, 0, 1]
+      language: [fluent]
+
+  - id: slight_friction
+    trap: null
+    count: 16
+    ces_range: [2, 3]
+    issues: all
+    factors:
+      prior_contacts: [0, 1]
+      handoffs: [0, 1, 2]
+      follow_ups: [0, 1, 2]
+      resolution_delay_days: [1, 2, 3, 4]
+      channel_switches: [0]
+      outage_during_hours: [false]
+      repeated_explanation: [false]
+      emotion: [0, 1, 2]
+      language: [fluent]
+
+  - id: angry_but_simple
+    trap: angry_first_contact
+    count: 6
+    ces_range: [1, 2]
+    issues: [terminal_wont_boot, card_reader_declines, double_charge, printer_offline, payout_missing, go_live_blocked]
+    factors:
+      prior_contacts: [0]
+      handoffs: [0]
+      follow_ups: [0, 1]
+      resolution_delay_days: [0]
+      channel_switches: [0]
+      outage_during_hours: [true, false]
+      repeated_explanation: [false]
+      emotion: [3]
+      language: [fluent]
+
+  - id: limited_english_low
+    trap: limited_english
+    count: 3
+    ces_range: [1, 3]
+    issues: all
+    factors:
+      prior_contacts: [0, 1]
+      handoffs: [0, 1]
+      follow_ups: [0, 1]
+      resolution_delay_days: [0, 1, 2, 3]
+      channel_switches: [0]
+      outage_during_hours: [false, true]
+      repeated_explanation: [false]
+      emotion: [0, 1, 2]
+      language: [limited]
+
+  - id: two_topics_low
+    trap: two_topics
+    count: 4
+    ces_range: [1, 4]
+    issues: all
+    secondary_issue: true
+    factors:
+      prior_contacts: [0, 1]
+      handoffs: [0, 1, 2]
+      follow_ups: [0, 1]
+      resolution_delay_days: [0, 1, 2, 4]
+      channel_switches: [0]
+      outage_during_hours: [false]
+      repeated_explanation: [false]
+      emotion: [0, 1]
+      language: [fluent]
+
+  # ------------------------------------------------------------- medium effort
+  - id: moderate_effort
+    trap: null
+    count: 18
+    ces_range: [3, 4]
+    issues: all
+    factors:
+      prior_contacts: [0, 1, 2]
+      handoffs: [1, 2]
+      follow_ups: [0, 1, 2]
+      resolution_delay_days: [2, 3, 5, 6, 8]
+      channel_switches: [0, 0, 1]
+      outage_during_hours: [false]
+      repeated_explanation: [false, false, true]
+      emotion: [0, 1, 2, 3]
+      language: [fluent]
+
+  # --------------------------------------------------------------- high effort
+  - id: high_effort_obvious
+    trap: null
+    count: 4
+    ces_range: [6, 7]
+    issues: all
+    factors:
+      prior_contacts: [2, 3]
+      handoffs: [1, 2, 3]
+      follow_ups: [1, 2, 3]
+      resolution_delay_days: [7, 10, 14, 20]
+      channel_switches: [0, 1]
+      outage_during_hours: [false, true]
+      repeated_explanation: [true]
+      emotion: [2, 3]
+      language: [fluent]
+
+  # Just over the line: the 4-vs-5 boundary decides precision/recall of escalation.
+  - id: borderline_high
+    trap: null
+    count: 4
+    ces_range: [5, 5]
+    issues: all
+    factors:
+      prior_contacts: [1, 2]
+      handoffs: [1, 2]
+      follow_ups: [0, 1, 2]
+      resolution_delay_days: [3, 4, 5, 6, 8]
+      channel_switches: [0, 1]
+      outage_during_hours: [false, true]
+      repeated_explanation: [false, true]
+      emotion: [0, 1, 2, 3]
+      language: [fluent]
+
+  - id: polite_repeat
+    trap: polite_fourth_contact
+    count: 5
+    ces_range: [5, 6]
+    issues: all
+    factors:
+      prior_contacts: [3]
+      handoffs: [0, 1, 2]
+      follow_ups: [0, 1]
+      resolution_delay_days: [4, 5, 6, 9, 12]
+      channel_switches: [0]
+      outage_during_hours: [false]
+      repeated_explanation: [false]
+      emotion: [0]
+      language: [fluent]
+
+  - id: quiet_handoffs
+    trap: quiet_structural_effort
+    count: 3
+    ces_range: [5, 6]
+    issues: all
+    factors:
+      prior_contacts: [1, 2]
+      handoffs: [3]
+      follow_ups: [2, 3]
+      resolution_delay_days: [5, 6, 8, 10]
+      channel_switches: [0]
+      outage_during_hours: [false]
+      repeated_explanation: [false]
+      emotion: [0, 1]
+      language: [fluent]
+
+  - id: text_only_effort
+    trap: text_only_effort
+    count: 3
+    ces_range: [5, 7]
+    issues: [terminal_wont_boot, card_reader_declines, go_live_blocked]
+    factors:
+      prior_contacts: [1]
+      handoffs: [0, 1]
+      follow_ups: [0, 1]
+      resolution_delay_days: [2, 3, 4]
+      channel_switches: [1, 2]
+      outage_during_hours: [true]
+      repeated_explanation: [true]
+      emotion: [1, 2]
+      language: [fluent]
+
+  - id: limited_english_high
+    trap: limited_english
+    count: 2
+    ces_range: [5, 7]
+    issues: all
+    factors:
+      prior_contacts: [2, 3]
+      handoffs: [1, 2]
+      follow_ups: [1, 2]
+      resolution_delay_days: [6, 8, 11]
+      channel_switches: [0, 1]
+      outage_during_hours: [false, true]
+      repeated_explanation: [true, false]
+      emotion: [1, 2]
+      language: [limited]
+
+  - id: two_topics_high
+    trap: two_topics
+    count: 1
+    ces_range: [5, 7]
+    issues: all
+    secondary_issue: true
+    factors:
+      prior_contacts: [2]
+      handoffs: [2]
+      follow_ups: [1, 2]
+      resolution_delay_days: [8, 10]
+      channel_switches: [1]
+      outage_during_hours: [false]
+      repeated_explanation: [true]
+      emotion: [1, 2]
+      language: [fluent]
