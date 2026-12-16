@@ -1,49 +1,90 @@
 """Zendesk adapters.
 
-`ZendeskClient` is the interface the rest of the app uses. `FakeZendesk` reads a local JSON file
-shaped like Zendesk API objects (tickets with comments and audits, users). `RealZendesk` (REST API)
-is added in a later stage.
+`ZendeskClient` is the interface the rest of the app uses. Both adapters return Zendesk-shaped
+dicts: a ticket with its "comments" and "audits" merged in, so the scorer and the fact code
+(ces_agent/facts.py) never know which one they talk to.
+
+* FakeZendesk - JSON file (the synthetic dataset). Writes go to a separate state file.
+* RealZendesk - REST API v2 with email + API token.
+
+Write contract:
+  ensure_fields()                  -> {"ces_score": id, "ces_topic": id, "ces_urgency": id}
+  write_assessment(id, a, d)       ONE ticket update: custom fields + internal note + tags,
+                                   so a single audit holds the whole decision.
+
+Loop guard: our own update is itself a "ticket updated" event. The agent compares an activity
+signature that ignores our notes, fields and tags (ces_agent/agent.py), so it never re-scores
+because of its own write.
 """
 
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import os
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from .decision import Decision
+    from .scorer import Assessment
+
+NOTE_MARKER = "[CES agent]"
+FIELD_TITLES = {"ces_score": "CES score", "ces_topic": "CES topic", "ces_urgency": "CES urgency"}
+TOPIC_VALUES = ["billing", "hardware", "onboarding", "other"]
+URGENCY_VALUES = ["low", "normal", "high", "urgent"]
+REVIEW_TAG = "ces_needs_review"
+ESCALATED_TAG = "ces_escalated"
 
 
 class ZendeskClient(Protocol):
-    """Everything the agent needs from Zendesk. Both adapters return Zendesk-shaped dicts.
-
-    Read side (used by the scorer):
-      get_ticket          ticket + "comments" + "audits" in one dict. The real adapter merges
-                          GET /tickets/{id}, /tickets/{id}/comments and /tickets/{id}/audits.
-      requester_tickets   GET /users/{id}/tickets/requested
-      get_user            GET /users/{id}; for agents, "team" is the name of their group.
-      now                 wall-clock time for the real adapter; the file's reference_time for the fake.
-
-    Write side (stage 2; the real adapter maps these to the REST API):
-      ensure_fields       create the ces_score / ces_topic / ces_urgency ticket fields if missing
-                          (POST /ticket_fields) and return {key: field_id}
-      write_assessment    ONE PUT /tickets/{id}: custom_fields + an internal note (public: false),
-                          so a single audit holds the whole decision.
-
-    Webhook loop guard: write_assessment itself triggers a "ticket updated" event. The webhook
-    handler must ignore updates whose only change came from this integration (same API user,
-    no new public comment), or every score would trigger another score.
-    """
-
     def get_ticket(self, ticket_id: int) -> dict: ...
     def requester_tickets(self, requester_id: int) -> list[dict]: ...
     def get_user(self, user_id: int) -> dict: ...
     def now(self) -> datetime: ...
+    def ensure_fields(self) -> dict[str, int | str]: ...
+    def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None: ...
+    def ticket_url(self, ticket_id: int) -> str: ...
 
+
+def format_note(a: "Assessment", d: "Decision") -> str:
+    if a.error:
+        return (f"{NOTE_MARKER} Scoring failed: {a.error}. No score was written. "
+                f"Please assess this ticket manually. (model {a.model}, prompt {a.prompt_version})")
+    lines = [f"{NOTE_MARKER} CES {a.ces}/7 · {a.topic}"
+             + (f" (+{a.secondary_topic})" if a.secondary_topic not in ("", "none") else "")
+             + f" · urgency {a.urgency} · confidence {a.confidence}",
+             "", f"Why: {a.reason}", ""]
+    if a.effort_signals:
+        lines.append("Effort signals:")
+        lines += [f"- {s['type']}: {s['evidence']}" for s in a.effort_signals]
+        lines.append("")
+    action = "Escalated to Slack" if d.escalate else "Not escalated"
+    if d.needs_review:
+        action += " · NEEDS REVIEW"
+    lines.append(f"{action} ({d.why}).")
+    lines.append(f"Model {a.model}, prompt {a.prompt_version}. Wrong? Correct it in the CES review page.")
+    return "\n".join(lines)
+
+
+def assessment_tags(a: "Assessment", d: "Decision") -> tuple[list[str], list[str]]:
+    add, remove = [], []
+    (add if d.needs_review else remove).append(REVIEW_TAG)
+    (add if d.escalate else remove).append(ESCALATED_TAG)
+    return add, remove
+
+
+# ------------------------------------------------------------------------------------------ fake
 
 class FakeZendesk:
-    """JSON-file backed Zendesk. `reference_time` in the file acts as "now" so results are reproducible."""
+    """JSON-file backed Zendesk. `reference_time` in the file acts as "now" so results are reproducible.
 
-    def __init__(self, path: str | Path):
+    Writes are applied in memory and, if `state_path` is given, saved there (the dataset file is
+    never modified).
+    """
+
+    def __init__(self, path: str | Path, state_path: str | Path | None = None):
         self.path = Path(path)
         doc = json.loads(self.path.read_text())
         self.doc = doc
@@ -51,6 +92,9 @@ class FakeZendesk:
         self._users = {u["id"]: u for u in doc["users"]}
         self._now = datetime.fromisoformat(doc["reference_time"])
         self.eval_ticket_ids: list[int] = doc.get("eval_ticket_ids", [])
+        self.state_path = Path(state_path) if state_path else None
+        self._agent_user = {"id": 1, "name": "CES Agent", "role": "agent", "team": "Automation"}
+        self._users.setdefault(1, self._agent_user)
 
     def get_ticket(self, ticket_id: int) -> dict:
         return self._tickets[ticket_id]
@@ -64,3 +108,156 @@ class FakeZendesk:
 
     def now(self) -> datetime:
         return self._now
+
+    def ticket_url(self, ticket_id: int) -> str:
+        return f"fake://tickets/{ticket_id}"
+
+    def ensure_fields(self) -> dict[str, int | str]:
+        return {k: k for k in FIELD_TITLES}
+
+    def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None:
+        t = self._tickets[ticket_id]
+        values = {} if a.error else {"ces_score": a.ces, "ces_topic": a.topic, "ces_urgency": a.urgency}
+        for cf in t["custom_fields"]:
+            if cf["id"] in values:
+                cf["value"] = values[cf["id"]]
+        add, remove = assessment_tags(a, d)
+        t["tags"] = sorted((set(t["tags"]) | set(add)) - set(remove))
+        ts = self._now.isoformat().replace("+00:00", "Z")
+        t["comments"].append({"id": max(c["id"] for c in t["comments"]) + 1, "author_id": 1, "public": False,
+                              "body": format_note(a, d), "created_at": ts, "via": {"channel": "api"}})
+        t["updated_at"] = ts
+        if self.state_path:
+            self.state_path.write_text(json.dumps(self.doc, ensure_ascii=False, indent=1))
+
+
+# ------------------------------------------------------------------------------------------ real
+
+class ZendeskError(RuntimeError):
+    pass
+
+
+class RealZendesk:
+    """Zendesk REST API v2. Auth: `{email}/token` + API token (basic auth)."""
+
+    def __init__(self, subdomain: str, email: str, api_token: str, transport=None, field_ids: dict | None = None):
+        import httpx
+
+        self.subdomain = subdomain
+        self.http = httpx.Client(base_url=f"https://{subdomain}.zendesk.com/api/v2",
+                                 auth=(f"{email}/token", api_token), timeout=30, transport=transport)
+        self._users: dict[int, dict] = {}
+        self._groups: dict[int, str] | None = None
+        self._field_ids = {k: int(v) for k, v in (field_ids or {}).items() if v}
+
+    @classmethod
+    def from_env(cls) -> "RealZendesk":
+        env = os.environ
+        missing = [k for k in ("ZENDESK_SUBDOMAIN", "ZENDESK_EMAIL", "ZENDESK_API_TOKEN") if not env.get(k)]
+        if missing:
+            raise ZendeskError(f"missing settings: {', '.join(missing)}")
+        ids = {k: env.get(f"ZENDESK_FIELD_{k.upper()}") for k in FIELD_TITLES}
+        return cls(env["ZENDESK_SUBDOMAIN"], env["ZENDESK_EMAIL"], env["ZENDESK_API_TOKEN"], field_ids=ids)
+
+    # http ------------------------------------------------------------------
+    def request(self, method: str, path: str, **kw) -> dict:
+        for attempt in range(5):
+            r = self.http.request(method, path, **kw)
+            if r.status_code == 429 or r.status_code >= 500:
+                time.sleep(min(60, float(r.headers.get("Retry-After", 2 ** attempt))))
+                continue
+            if r.status_code >= 400:
+                raise ZendeskError(f"{method} {path} -> {r.status_code}: {r.text[:300]}")
+            return r.json() if r.content else {}
+        raise ZendeskError(f"{method} {path}: gave up after retries")
+
+    def _paged(self, path: str, key: str) -> list[dict]:
+        out, url = [], path
+        while url:
+            data = self.request("GET", url)
+            out += data.get(key, [])
+            url = data.get("next_page")
+            if url:
+                url = url.split("/api/v2", 1)[1]
+        return out
+
+    def me(self) -> dict:
+        return self.request("GET", "/users/me.json")["user"]
+
+    # read ------------------------------------------------------------------
+    def get_ticket(self, ticket_id: int) -> dict:
+        t = self.request("GET", f"/tickets/{ticket_id}.json")["ticket"]
+        comments = self._paged(f"/tickets/{ticket_id}/comments.json", "comments")
+        t["comments"] = [{"id": c["id"], "author_id": c["author_id"], "public": c["public"], "body": c["body"],
+                          "created_at": c["created_at"], "via": c.get("via", {})} for c in comments]
+        t["audits"] = self._paged(f"/tickets/{ticket_id}/audits.json", "audits")
+        return t
+
+    def requester_tickets(self, requester_id: int) -> list[dict]:
+        ts = self._paged(f"/users/{requester_id}/tickets/requested.json", "tickets")
+        return sorted(ts, key=lambda t: t["created_at"])
+
+    def _group_names(self) -> dict[int, str]:
+        if self._groups is None:
+            self._groups = {g["id"]: g["name"] for g in self._paged("/groups.json", "groups")}
+        return self._groups
+
+    def get_user(self, user_id: int) -> dict:
+        if user_id not in self._users:
+            u = self.request("GET", f"/users/{user_id}.json")["user"]
+            if u.get("role") in ("agent", "admin"):
+                u["team"] = self._group_names().get(u.get("default_group_id"), "Support")
+            self._users[user_id] = u
+        return self._users[user_id]
+
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def ticket_url(self, ticket_id: int) -> str:
+        return f"https://{self.subdomain}.zendesk.com/agent/tickets/{ticket_id}"
+
+    # write -----------------------------------------------------------------
+    def ensure_fields(self) -> dict[str, int | str]:
+        if len(self._field_ids) == len(FIELD_TITLES):
+            return dict(self._field_ids)
+        existing = {f["title"]: f["id"] for f in self._paged("/ticket_fields.json", "ticket_fields")}
+        specs = {
+            "ces_score": {"type": "integer", "description": "Customer Effort Score 1-7 (7 = highest effort), set by the CES agent."},
+            "ces_topic": {"type": "tagger", "description": "Topic set by the CES agent.",
+                          "custom_field_options": [{"name": v, "value": f"ces_topic_{v}"} for v in TOPIC_VALUES]},
+            "ces_urgency": {"type": "tagger", "description": "Urgency set by the CES agent.",
+                            "custom_field_options": [{"name": v, "value": f"ces_urgency_{v}"} for v in URGENCY_VALUES]},
+        }
+        for key, title in FIELD_TITLES.items():
+            if key in self._field_ids:
+                continue
+            if title in existing:
+                self._field_ids[key] = existing[title]
+            else:
+                body = {"ticket_field": {"title": title, "active": True, "visible_in_portal": False,
+                                         "editable_in_portal": False, **specs[key]}}
+                self._field_ids[key] = self.request("POST", "/ticket_fields.json", json=body)["ticket_field"]["id"]
+        return dict(self._field_ids)
+
+    def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None:
+        ids = self.ensure_fields()
+        add, remove = assessment_tags(a, d)
+        body = {"ticket": {
+            "comment": {"body": format_note(a, d), "public": False},
+            "additional_tags": add,
+            "remove_tags": remove,
+        }}
+        if not a.error:  # a failed score leaves the previous values in place
+            body["ticket"]["custom_fields"] = [
+                {"id": ids["ces_score"], "value": a.ces},
+                {"id": ids["ces_topic"], "value": f"ces_topic_{a.topic}"},
+                {"id": ids["ces_urgency"], "value": f"ces_urgency_{a.urgency}"},
+            ]
+        self.request("PUT", f"/tickets/{ticket_id}.json", json=body)
+
+
+def make_zendesk(mode: str | None = None, dataset: str | Path = "data/tickets.json", **kw) -> ZendeskClient:
+    mode = mode or os.environ.get("ZENDESK_MODE", "fake")
+    if mode == "real":
+        return RealZendesk.from_env()
+    return FakeZendesk(dataset, **kw)

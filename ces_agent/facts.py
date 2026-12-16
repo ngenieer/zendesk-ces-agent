@@ -37,19 +37,27 @@ class HistoryFacts:
 
 
 def _assignee_changes(ticket: dict) -> tuple[int, int]:
+    """Reassignments after the first assignment.
+
+    One audit counts once if it moved the ticket to another agent OR another group (a team
+    handoff in Zendesk is often a group change). Setting an assignee or group for the first
+    time (from empty) is routing, not a handoff.
+    """
     changes = 0
     assignees: set = set()
     for audit in ticket.get("audits", []):
+        moved = False
         for ev in audit.get("events", []):
-            if ev.get("field_name") != "assignee_id":
+            if ev.get("field_name") not in ("assignee_id", "group_id"):
                 continue
             prev, new = ev.get("previous_value"), ev.get("value")
-            if new is not None:
-                assignees.add(new)
-            if prev is not None and new is not None and prev != new:
-                changes += 1
+            if ev["field_name"] == "assignee_id" and new not in (None, ""):
+                assignees.add(str(new))
+            if prev not in (None, "") and new not in (None, "") and str(prev) != str(new):
+                moved = True
+        changes += moved
     if not assignees and ticket.get("assignee_id") is not None:
-        assignees.add(ticket["assignee_id"])
+        assignees.add(str(ticket["assignee_id"]))
     return changes, len(assignees)
 
 

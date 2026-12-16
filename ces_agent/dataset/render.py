@@ -146,7 +146,7 @@ class LLMRenderer:
     name = "llm"
 
     def __init__(self, model: str | None = None, cache_dir: Path = Path("data/.text_cache")):
-        import anthropic  # optional dependency: uv sync --extra llm
+        import anthropic  # installed by default
 
         self.client = anthropic.Anthropic()
         self.model = model or os.environ.get("CES_MODEL") or "claude-sonnet-5-5"

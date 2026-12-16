@@ -17,3 +17,6 @@ data/.text_cache/
 
 # internal notes (not for the public repo)
 SPEC.md
+data/.zendesk_seed_map.json
+data/.agent_state_*.json
+data/.fake_zendesk_state.json

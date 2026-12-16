@@ -27,7 +27,7 @@ from typing import Protocol
 from .facts import HistoryFacts, compute_facts, parse_ts
 from .pricing import cost_usd
 from .prompt import OUTPUT_SCHEMA, PROMPT_VERSION, SYSTEM_PROMPT
-from .zendesk import ZendeskClient
+from .zendesk import NOTE_MARKER, ZendeskClient
 
 MAX_HISTORY_TICKETS = 6
 MAX_HISTORY_CHARS = 400
@@ -102,13 +102,15 @@ def render_ticket(zd: ZendeskClient, ticket: dict) -> tuple[str, HistoryFacts]:
     if not earlier:
         lines.append("(none)")
     for t in earlier:
-        first = t["comments"][0]["body"].strip().replace("\n", " ")
+        first = (t.get("description") or (t.get("comments") or [{"body": ""}])[0]["body"]).strip().replace("\n", " ")
         if len(first) > MAX_HISTORY_CHARS:
             first = first[:MAX_HISTORY_CHARS] + "..."
         lines.append(f"- #{t['id']} created {_fmt_ts(t['created_at'])}, status {t['status']}: "
                      f"\"{t['subject']}\" - customer wrote: {first}")
     lines += ["", "CONVERSATION ON THE CURRENT TICKET (oldest first):"]
     for c in sorted(ticket["comments"], key=lambda c: c["created_at"]):
+        if c["body"].startswith(NOTE_MARKER):
+            continue  # our own earlier assessment: never feed it back as evidence
         author = zd.get_user(c["author_id"])
         if c["author_id"] == ticket["requester_id"]:
             who = "CUSTOMER"
