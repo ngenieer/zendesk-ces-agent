@@ -230,3 +230,16 @@ def test_from_env_prefers_oauth(monkeypatch):
     assert isinstance(RealZendesk.from_env().http.auth, OAuthClientCredentials)
     monkeypatch.delenv("ZENDESK_OAUTH_CLIENT_ID"); monkeypatch.delenv("ZENDESK_OAUTH_CLIENT_SECRET")
     assert not isinstance(RealZendesk.from_env().http.auth, OAuthClientCredentials)
+
+
+def test_real_write_correction_is_one_field_only_update(real):
+    zd, api = real
+    zd.ensure_fields()
+    api.requests.clear()
+    zd.write_correction(7, 2, "billing", "low", "Two topics")
+    puts = [b["ticket"] for m, p, b in api.requests if m == "PUT"]
+    assert len(puts) == 1 and "comment" not in puts[0] and "assignee_id" not in puts[0]
+    vals = [c["value"] for c in puts[0]["custom_fields"]]
+    assert vals[:3] == [2, "ces_topic_billing", "ces_urgency_low"] and vals[3].startswith("Corrected by a reviewer")
+    assert "ces_reviewed" in puts[0]["tags"] and "ces_needs_review" not in puts[0]["tags"]
+    assert "ces_topic_billing" not in puts[0]["tags"]          # tagger tags come from the fields

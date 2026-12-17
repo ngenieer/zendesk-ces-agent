@@ -27,6 +27,7 @@ from .decision import Decision, decide
 from .facts import compute_facts
 from .scorer import Assessment, Scorer, make_scorer
 from .notify import Alert, AlertLog, Escalator, make_notifier
+from .store import DecisionLog
 from .zendesk import NOTE_MARKER, RealZendesk, ZendeskClient, make_zendesk
 
 
@@ -52,7 +53,7 @@ def activity_signature(ticket: dict, zd: ZendeskClient) -> str:
 
 
 class StateStore:
-    """ticket id -> last signature and score. JSON file; replaced by SQLite `decisions` in stage 4."""
+    """ticket id -> last activity signature (the loop guard). Scores and corrections live in SQLite `decisions`."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -77,7 +78,8 @@ class Outcome:
 
 
 def process_ticket(zd: ZendeskClient, scorer: Scorer, state: StateStore, ticket_id: int,
-                   force: bool = False, escalator: Escalator | None = None) -> Outcome:
+                   force: bool = False, escalator: Escalator | None = None,
+                   decisions: DecisionLog | None = None) -> Outcome:
     ticket = zd.get_ticket(ticket_id)
     sig = activity_signature(ticket, zd)
     prev = state.get(ticket_id)
@@ -86,6 +88,8 @@ def process_ticket(zd: ZendeskClient, scorer: Scorer, state: StateStore, ticket_
     a = scorer.score(ticket_id)
     d = decide(a.ces, a.urgency, a.confidence, a.error)
     zd.write_assessment(ticket_id, a, d)
+    if decisions:
+        decisions.record_agent(a, d)
     alert = None
     if escalator and d.escalate and not a.error:
         alert = escalator.handle(Alert.from_assessment(a, d, zd.ticket_url(ticket_id)))
@@ -139,17 +143,18 @@ def main(argv: list[str] | None = None) -> None:
     scorer = make_scorer(args.scorer, zd, **({"effort": args.effort} if args.scorer == "llm" else {}))
     zd.ensure_fields()
     mode_n = args.notify or os.environ.get("NOTIFIER_MODE", "console")
-    escalator = None if mode_n == "none" else Escalator(make_notifier(mode_n), AlertLog())
+    escalator = None if mode_n == "none" else Escalator(make_notifier(mode_n), AlertLog() if mode == "real" else AlertLog("data/ces_agent_fake.sqlite3"))
+    decisions = DecisionLog() if mode == "real" else DecisionLog("data/ces_agent_fake.sqlite3")
 
     if args.cmd == "score":
         for tid in args.ids:
-            _print(process_ticket(zd, scorer, state, tid, force=args.force, escalator=escalator), zd)
+            _print(process_ticket(zd, scorer, state, tid, force=args.force, escalator=escalator, decisions=decisions), zd)
         return
     since = datetime.now(timezone.utc) - timedelta(hours=24)
     while True:
         started = datetime.now(timezone.utc)
         for tid in updated_ticket_ids(zd, since):
-            _print(process_ticket(zd, scorer, state, tid, escalator=escalator), zd)
+            _print(process_ticket(zd, scorer, state, tid, escalator=escalator, decisions=decisions), zd)
         since = started - timedelta(minutes=2)  # small overlap; the signature dedupes
         if args.once:
             return

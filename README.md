@@ -172,3 +172,28 @@ python -m ces_agent.agent --notify slack score 123             # score, write ba
 python -m ces_agent.notify send 123 --dry-run                  # preview routing + Block Kit payload
 python -m ces_agent.notify send 123                            # post an already-scored ticket (reads Zendesk only)
 ```
+
+## Review page and decision log
+
+```
+python -m ces_agent.review --zendesk real --backfill   # http://127.0.0.1:8765
+```
+
+* **What the page shows:** the latest decision for each ticket, with tickets that need review
+  first. Each row has a link to the Zendesk ticket, CES, topic, urgency, flags and the reason.
+* **Correcting a score:** set CES, topic and urgency, then write a reason, which is required.
+  Saving sends **one field-only Zendesk update**: score, topic, urgency, and the reason field
+  rewritten as "Corrected by a reviewer ... / Note ... / --- Agent's assessment --- ...". It also
+  replaces `ces_needs_review` with `ces_reviewed`.
+* **The log:** every agent score and every correction is a row in the SQLite `decisions` table.
+  Rows are only added, never changed. A correction keeps the values it replaced.
+  `/corrections.csv` exports all corrections, which is the raw material for tuning the rubric
+  later.
+* **Corrections and later scoring:** a correction does not post to Slack. It also does not make
+  the agent score again, because the agent's own field writes are not "activity". The next
+  customer comment or handoff does trigger a new score. That score overwrites the fields, and
+  the correction stays in the log.
+
+**Security:** the page binds to 127.0.0.1 and has **no login**. That is fine for a demo and not
+for production. In production it must sit behind the company's SSO or an authenticating proxy,
+and the reviewer's name must come from the session, not from a text box.

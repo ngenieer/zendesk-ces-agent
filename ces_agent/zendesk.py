@@ -51,7 +51,22 @@ class ZendeskClient(Protocol):
     def now(self) -> datetime: ...
     def ensure_fields(self) -> dict[str, int | str]: ...
     def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None: ...
+    def write_correction(self, ticket_id: int, ces: int, topic: str, urgency: str, note: str) -> None: ...
     def ticket_url(self, ticket_id: int) -> str: ...
+
+
+REVIEWED_TAG = "ces_reviewed"
+_AGENT_HEADER = "--- Agent's assessment ---"
+
+
+def format_correction(previous_text: str, old: dict, ces: int, topic: str, urgency: str, note: str) -> str:
+    """Reason-field text after a person corrects the score. The agent's own text is kept below."""
+    agent_text = (previous_text or "").split(_AGENT_HEADER + "\n", 1)[-1]  # don't nest earlier corrections
+    def arrow(k, new):
+        return f"{old.get(k)} -> {new}" if old.get(k) not in (None, new) else f"{new}"
+    head = (f"Corrected by a reviewer on {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC: CES {arrow('ces', ces)}, "
+            f"topic {arrow('topic', topic)}, urgency {arrow('urgency', urgency)}.")
+    return f"{head}\nNote: {note.strip()}\n\n{_AGENT_HEADER}\n{agent_text}"
 
 
 def format_reason(a: "Assessment", d: "Decision") -> str:
@@ -135,6 +150,23 @@ class FakeZendesk:
                 t["custom_fields"].append({"id": k, "value": v})
         add, remove = assessment_tags(a, d)
         t["tags"] = sorted((set(t["tags"]) | set(add)) - set(remove))
+        self._save(t)
+
+    def write_correction(self, ticket_id: int, ces: int, topic: str, urgency: str, note: str) -> None:
+        t = self._tickets[ticket_id]
+        fields = {cf["id"]: cf for cf in t["custom_fields"]}
+        old = {k: (fields.get(k) or {}).get("value") for k in ("ces_score", "ces_topic", "ces_urgency", "ces_reason")}
+        text = format_correction(old["ces_reason"], {"ces": old["ces_score"], "topic": old["ces_topic"],
+                                                     "urgency": old["ces_urgency"]}, ces, topic, urgency, note)
+        for k, v in {"ces_score": ces, "ces_topic": topic, "ces_urgency": urgency, "ces_reason": text}.items():
+            if k in fields:
+                fields[k]["value"] = v
+            else:
+                t["custom_fields"].append({"id": k, "value": v})
+        t["tags"] = sorted((set(t["tags"]) - {REVIEW_TAG}) | {REVIEWED_TAG})
+        self._save(t)
+
+    def _save(self, t: dict) -> None:
         t["updated_at"] = self._now.isoformat().replace("+00:00", "Z")
         if self.state_path:
             self.state_path.write_text(json.dumps(self.doc, ensure_ascii=False, indent=1))
@@ -335,6 +367,24 @@ class RealZendesk:
                 {"id": ids["ces_urgency"], "value": f"ces_urgency_{a.urgency}"},
             ]
         body = {"ticket": {"custom_fields": fields, "tags": keep + add}}
+        self.request("PUT", f"/tickets/{ticket_id}.json", json=body)
+
+    def write_correction(self, ticket_id: int, ces: int, topic: str, urgency: str, note: str) -> None:
+        """A person's correction: same four fields, one field-only update, review tag swapped."""
+        ids = self.ensure_fields()
+        t = self.request("GET", f"/tickets/{ticket_id}.json")["ticket"]
+        cf = {c["id"]: c["value"] for c in t.get("custom_fields", [])}
+        old = {"ces": int(cf[ids["ces_score"]]) if cf.get(ids["ces_score"]) is not None else None,
+               "topic": (cf.get(ids["ces_topic"]) or "").removeprefix("ces_topic_") or None,
+               "urgency": (cf.get(ids["ces_urgency"]) or "").removeprefix("ces_urgency_") or None}
+        text = format_correction(cf.get(ids["ces_reason"]) or "", old, ces, topic, urgency, note)
+        tags = [x for x in t["tags"] if x not in (REVIEW_TAG, REVIEWED_TAG)
+                and not x.startswith(("ces_topic_", "ces_urgency_"))] + [REVIEWED_TAG]
+        body = {"ticket": {"tags": tags, "custom_fields": [
+            {"id": ids["ces_score"], "value": ces},
+            {"id": ids["ces_topic"], "value": f"ces_topic_{topic}"},
+            {"id": ids["ces_urgency"], "value": f"ces_urgency_{urgency}"},
+            {"id": ids["ces_reason"], "value": text}]}}
         self.request("PUT", f"/tickets/{ticket_id}.json", json=body)
 
 
