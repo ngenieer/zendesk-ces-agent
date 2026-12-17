@@ -135,3 +135,40 @@ getting a day older would produce a new score and a new write every day.
 The trade-off is that a ticket nobody touches keeps the score it had when it last changed, even
 as the customer waits longer. A daily sweep of open tickets can cover that later. It would be a
 deliberate, rate-limited job, not a side effect of polling.
+
+## Slack escalation
+
+Escalations go to Slack through **Incoming Webhooks**, one per channel. No Slack app scopes or
+bot token are needed.
+
+| Topic | `.env` key |
+|---|---|
+| billing | `SLACK_WEBHOOK_BILLING` |
+| hardware | `SLACK_WEBHOOK_HARDWARE` |
+| onboarding | `SLACK_WEBHOOK_ONBOARDING` |
+| other | `SLACK_WEBHOOK_DEFAULT`, or the onboarding webhook if that is empty |
+
+Only `other` falls back. If the billing or hardware webhook is missing, the alert is logged as
+failed instead of being posted to another team's channel. Webhook URLs are secrets: they are
+never printed, and errors name the `.env` key, not the URL.
+
+**What an alert holds:**
+* the CES score, topic and urgency
+* the model's one-line reason
+* up to three effort signals
+* an "Open in Zendesk" button
+* a "Needs review" mark for scores in the 4-5 band
+
+It never holds the requester's name or email. Email addresses and phone numbers in free text are
+masked as a safety net.
+
+**When an alert is posted:** a ticket is posted the first time it is escalated, and again only if
+its score goes up. Every attempt (sent, skipped, failed) is a row in the SQLite `alerts` table
+(`data/ces_agent.sqlite3`), so a failed post is retried at the next scoring and the history can be
+audited.
+
+```
+python -m ces_agent.agent --notify slack score 123             # score, write back, escalate
+python -m ces_agent.notify send 123 --dry-run                  # preview routing + Block Kit payload
+python -m ces_agent.notify send 123                            # post an already-scored ticket (reads Zendesk only)
+```
