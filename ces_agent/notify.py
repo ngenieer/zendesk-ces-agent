@@ -96,15 +96,31 @@ def _one_line(text: str, limit: int = 220) -> str:
     return first if len(first) <= limit else first[: limit - 1].rstrip() + "…"
 
 
+# Display labels for the signal types (ces_agent/prompt.py). Count-bearing labels take the
+# singular when the evidence starts with "1 ..." (e.g. "1 assignee change" -> "handoff").
+_LABELS = {"multiple_handoffs": ("handoff", "handoffs"), "follow_ups": ("follow-up", "follow-ups"),
+           "repeat_contact": ("repeat contact", "repeat contact"),
+           "long_resolution_time": ("long resolution time", "long resolution time"),
+           "channel_switching": ("channel switching", "channel switching"),
+           "repeated_explanation": ("repeated explanation", "repeated explanation")}
+
+
+def signal_label(sig_type: str, evidence: str) -> str:
+    one, many = _LABELS.get(sig_type, (sig_type.replace("_", " "),) * 2)
+    m = re.match(r"\s*(\d+)\b", evidence or "")
+    return one if m and int(m[1]) == 1 else many
+
+
 def build_message(alert: Alert) -> dict:
     """Block Kit payload. `text` is the notification / fallback line."""
     review = " · :warning: *Needs review*" if alert.needs_review else ""
     head = f"CES {alert.ces}/7 · {alert.topic} · urgency {alert.urgency}"
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"High-effort ticket #{alert.ticket_id}"}},
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{head}*{review}\n{_one_line(alert.reason)}"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*{head}*{review}\n{_one_line(alert.reason)}"
+                                     + (f"\nZendesk: {alert.ticket_url}" if alert.ticket_url else "")}},
     ]
-    sig = [f"• *{s['type'].replace('_', ' ')}*: {_one_line(s.get('evidence', ''), 140)}"
+    sig = [f"• *{signal_label(s['type'], s.get('evidence', ''))}*: {_one_line(s.get('evidence', ''), 140)}"
            for s in alert.signals[:MAX_SIGNALS]]
     if sig:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": "*Effort signals*\n" + "\n".join(sig)}})
@@ -114,7 +130,8 @@ def build_message(alert: Alert) -> dict:
     if alert.ticket_url:
         blocks.append({"type": "actions", "elements": [{"type": "button", "text": {"type": "plain_text",
                        "text": "Open in Zendesk"}, "url": alert.ticket_url}]})
-    return {"text": f"High-effort ticket #{alert.ticket_id}: {head}" + (" (needs review)" if alert.needs_review else ""),
+    return {"text": f"High-effort ticket #{alert.ticket_id}: {head}" + (" (needs review)" if alert.needs_review else "")
+                    + (f" {alert.ticket_url}" if alert.ticket_url else ""),
             "blocks": blocks}
 
 

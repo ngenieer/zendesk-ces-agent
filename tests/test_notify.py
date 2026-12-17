@@ -83,7 +83,8 @@ def test_message_shape():
     assert "CES 6/7 · billing · urgency high" in body and "Needs review" in body
     assert msg["blocks"][2]["text"]["text"].count("•") == 3                  # at most three signals
     assert msg["blocks"][-1]["elements"][0]["url"].endswith("/agent/tickets/8")
-    assert "needs review" in msg["text"]
+    assert "needs review" in msg["text"] and msg["text"].endswith("/agent/tickets/8")
+    assert body.endswith("Zendesk: https://x.zendesk.com/agent/tickets/8")        # link survives copy-paste
     plain = build_message(_alert(review=False))
     assert [b["type"] for b in plain["blocks"]] == ["header", "section", "section", "actions"]
 
@@ -94,7 +95,7 @@ def test_message_masks_contact_details():
     dump = json.dumps(build_message(a))
     assert "jan.peeters" not in dump and "470" not in dump and "[email]" in dump and "[phone]" in dump
     keep = "Earliest contact #5 on 2026-12-05, ticket #44606, 12 days, 14.8 hours, order 2026/118"
-    assert build_message(_alert(reason=keep))["blocks"][1]["text"]["text"].endswith(keep)
+    assert keep + "\nZendesk:" in build_message(_alert(reason=keep))["blocks"][1]["text"]["text"]
     for phone in ("+32 470 12 34 56", "0470 12 34 56", "02/123.45.67", "+32470123456"):
         assert "[phone]" in build_message(_alert(reason=f"Call {phone} now."))["blocks"][1]["text"]["text"]
 
@@ -154,3 +155,13 @@ def test_agent_escalates_once_per_score(tmp_path):
     assert len(rec.sent) == len(escalated)
     again = [process_ticket(zd, scorer, state, o.ticket_id, force=True, escalator=esc) for o in escalated]
     assert all(o.alert == "skipped" for o in again) and len(rec.sent) == len(escalated)
+
+
+def test_signal_labels_match_the_count():
+    from ces_agent.notify import signal_label
+    assert signal_label("multiple_handoffs", "1 assignee change; note 'Reassigning to Billing'") == "handoff"
+    assert signal_label("multiple_handoffs", "3 assignee changes") == "handoffs"
+    assert signal_label("multiple_handoffs", "moved Billing -> L2") == "handoffs"
+    assert signal_label("follow_ups", "1 follow-up after 2 days") == "follow-up"
+    assert signal_label("repeat_contact", "1 earlier ticket") == "repeat contact"
+    assert signal_label("something_new", "x") == "something new"
