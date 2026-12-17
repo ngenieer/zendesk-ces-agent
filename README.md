@@ -215,6 +215,9 @@ otherwise goes to onboarding.
 ### Review page
 
 The review page lists the latest decision per ticket, with tickets that need review first.
+Run it once with `--backfill` to add tickets that were scored before the `decisions` table
+existed. It reads the agent's state file and the ticket fields (it does not write to Zendesk) and
+skips tickets that are already logged.
 
 * **Correcting a score:** set CES, topic and urgency, and write a reason, which is required.
   Saving sends one field-only Zendesk update and adds a `human` row to the `decisions` table. The
