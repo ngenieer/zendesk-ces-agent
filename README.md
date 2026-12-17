@@ -67,16 +67,34 @@ The default is a **confidential OAuth client with the client-credentials grant**
 or long-lived API token sits in the config.
 
 1. Admin Center > Apps and integrations > APIs > OAuth clients > Add client.
-   Client kind: Confidential. Grant type: Client credentials.
-   **Scopes: `read` and `write`.** An empty scope list grants nothing: the token is issued, but
-   every API call returns 403 "missing the following required scopes".
+   Client kind: Confidential. Grant type: Client credentials. Scopes: leave the list empty (all
+   scopes allowed) or make sure it includes `read` and `write`.
 2. Put `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_CLIENT_ID` and `ZENDESK_OAUTH_CLIENT_SECRET` in `.env`.
 
-At runtime the agent posts to `https://{subdomain}.zendesk.com/oauth/tokens` and sends the access
-token as `Authorization: Bearer`. The token is kept in memory only, renewed 60 s before
-`expires_in` runs out, and renewed once more if the API answers 401. It is never logged.
-`ZENDESK_OAUTH_SCOPE` is optional: if set, it must not exceed the client's scopes, or the token
-request fails with 400 `invalid_scope`.
+At runtime the agent posts to `https://{subdomain}.zendesk.com/oauth/tokens` with
+`scope=read write` and sends the access token as `Authorization: Bearer`. The token is kept in
+memory only, renewed 60 s before `expires_in` runs out, and renewed once more if the API answers
+401. It is never logged.
+
+Two things we hit while setting this up:
+
+* The token request must name a scope. Without one, Zendesk still issues a token, but it carries
+  no scopes and every API call returns 403 "missing the following required scopes".
+* The requested scope must be within the client's allowed scopes. A client limited to a few
+  specific scopes rejects `read write` with 400 `invalid_scope`.
+  `ZENDESK_OAUTH_SCOPE` overrides the default if you need narrower scopes.
 
 Accounts that use API tokens can leave the OAuth pair empty and set `ZENDESK_EMAIL` +
 `ZENDESK_API_TOKEN` instead (basic auth as `{email}/token`).
+
+### Zendesk behaviours found on a live account
+
+* **Tags:** when one update sets tagger custom fields, Zendesk ignores `additional_tags` in the same
+  request. The agent therefore reads the current tags and sends the full `tags` list.
+* **Auto-assignment:** a comment on an unassigned ticket assigns the ticket to the commenting agent
+  and moves it to that agent's default group. This happens with a private note and even with
+  `assignee_id: null` in the same request. An update without a comment does not do this.
+  The fact code ignores our own write and the update that undoes it, so neither counts as a
+  handoff. How the agent avoids moving tickets out of their queue is still open: see the stage
+  2 notes.
+* **Imports:** the Ticket Import API runs no triggers and rejects an `updated_at` in the future.

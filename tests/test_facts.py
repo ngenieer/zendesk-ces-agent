@@ -52,3 +52,21 @@ def test_no_history_no_agent():
     f = compute_facts(t, [t], NOW)
     assert (f.recent_prior_tickets, f.assignee_changes, f.customer_follow_ups, f.days_since_first_contact) == (0, 0, 0, 0)
     assert f.hours_since_last_agent_reply is None
+
+
+def test_agent_write_and_its_restore_are_not_handoffs():
+    from ces_agent.facts import NOTE_MARKER, _assignee_changes
+
+    def change(field, prev, new):
+        return {"type": "Change", "field_name": field, "previous_value": prev, "value": new}
+
+    audits = [
+        {"events": [change("group_id", None, "10")]},                          # routing
+        {"events": [change("group_id", "10", "20")]},                          # handoff
+        {"events": [{"type": "Comment", "body": NOTE_MARKER + " CES 5/7"},     # our note; Zendesk
+                    change("assignee_id", None, "99"), change("group_id", "20", "1")]},  # auto-assigns
+        {"events": [{"type": "Comment", "body": NOTE_MARKER + " CES 6/7"}]},   # re-score, no move
+        {"events": [change("assignee_id", "99", None), change("group_id", "1", "20")]},  # we restore
+        {"events": [change("group_id", "20", "30")]},                          # real handoff
+    ]
+    assert _assignee_changes({"audits": audits})[0] == 2

@@ -29,11 +29,12 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
+from .facts import NOTE_MARKER  # re-exported: the scorer and agent import it from here
+
 if TYPE_CHECKING:
     from .decision import Decision
     from .scorer import Assessment
 
-NOTE_MARKER = "[CES agent]"
 FIELD_TITLES = {"ces_score": "CES score", "ces_topic": "CES topic", "ces_urgency": "CES urgency"}
 TOPIC_VALUES = ["billing", "hardware", "onboarding", "other"]
 URGENCY_VALUES = ["low", "normal", "high", "urgent"]
@@ -149,13 +150,12 @@ class OAuthClientCredentials(httpx.Auth):
 
     REFRESH_MARGIN_S = 60
 
-    def __init__(self, subdomain: str, client_id: str, client_secret: str, scope: str | None = None):
+    def __init__(self, subdomain: str, client_id: str, client_secret: str, scope: str = "read write"):
         self.token_url = f"https://{subdomain}.zendesk.com/oauth/tokens"
-        self._form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
-        # No scope = whatever the client was granted. A client created with an empty scope list
-        # rejects ANY requested scope (even "read") with 400 invalid_scope.
-        if scope:
-            self._form["scope"] = scope
+        # The scope must be named: a token requested without one is issued but carries no scopes
+        # (every call -> 403). It must also lie within the client's allowed scopes (else 400 invalid_scope).
+        self._form = {"grant_type": "client_credentials", "client_id": client_id,
+                      "client_secret": client_secret, "scope": scope}
         self._token: str | None = None
         self._expires_at = 0.0
         self.token_requests = 0
@@ -221,7 +221,7 @@ class RealZendesk:
             raise ZendeskError(f"missing settings: {', '.join(missing)}")
         if "ZENDESK_OAUTH_CLIENT_ID" in need:
             auth = OAuthClientCredentials(sub, env["ZENDESK_OAUTH_CLIENT_ID"], env["ZENDESK_OAUTH_CLIENT_SECRET"],
-                                          env.get("ZENDESK_OAUTH_SCOPE") or None)
+                                          env.get("ZENDESK_OAUTH_SCOPE") or "read write")
         else:
             auth = (f"{env['ZENDESK_EMAIL']}/token", env["ZENDESK_API_TOKEN"])
         ids = {k: env.get(f"ZENDESK_FIELD_{k.upper()}") for k in FIELD_TITLES}
@@ -310,10 +310,14 @@ class RealZendesk:
     def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None:
         ids = self.ensure_fields()
         add, remove = assessment_tags(a, d)
+        # Full tag list, not additional_tags/remove_tags: Zendesk drops additional_tags when the
+        # same update sets tagger fields. Tagger tags are left to the fields themselves.
+        current = self.request("GET", f"/tickets/{ticket_id}.json")["ticket"]["tags"]
+        keep = [t for t in current if t not in remove + add] if a.error else [
+            t for t in current if t not in remove + add and not t.startswith(("ces_topic_", "ces_urgency_"))]
         body = {"ticket": {
             "comment": {"body": format_note(a, d), "public": False},
-            "additional_tags": add,
-            "remove_tags": remove,
+            "tags": keep + add,
         }}
         if not a.error:  # a failed score leaves the previous values in place
             body["ticket"]["custom_fields"] = [

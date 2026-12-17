@@ -36,19 +36,48 @@ class HistoryFacts:
         return asdict(self)
 
 
+NOTE_MARKER = "[CES agent]"  # first characters of every internal note the agent writes
+_ROUTING = ("assignee_id", "group_id")
+
+
+def _routing_changes(audit: dict) -> dict:
+    return {ev["field_name"]: (str(ev.get("previous_value")), str(ev.get("value")))
+            for ev in audit.get("events", []) if ev.get("field_name") in _ROUTING}
+
+
+def _is_own_write(audit: dict) -> bool:
+    return any(ev.get("type") == "Comment" and str(ev.get("body", "")).startswith(NOTE_MARKER)
+               for ev in audit.get("events", []))
+
+
 def _assignee_changes(ticket: dict) -> tuple[int, int]:
     """Reassignments after the first assignment.
 
     One audit counts once if it moved the ticket to another agent OR another group (a team
     handoff in Zendesk is often a group change). Setting an assignee or group for the first
     time (from empty) is routing, not a handoff.
+
+    The agent's own writes are not handoffs. Zendesk auto-assigns an unassigned ticket to the
+    agent who comments on it, so the audit holding our note can carry an assignee/group change,
+    and the update that puts the ticket back undoes it. Both are skipped.
     """
     changes = 0
     assignees: set = set()
+    own_routing: dict | None = None
     for audit in ticket.get("audits", []):
+        routing = _routing_changes(audit)
+        if _is_own_write(audit):
+            if routing:  # a later write on an already auto-assigned ticket changes nothing
+                own_routing = routing
+            continue
+        if own_routing and routing and all(
+                f in own_routing and own_routing[f] == (new, prev) for f, (prev, new) in routing.items()):
+            own_routing = None  # the restore that follows our write
+            continue
+        own_routing = None
         moved = False
         for ev in audit.get("events", []):
-            if ev.get("field_name") not in ("assignee_id", "group_id"):
+            if ev.get("field_name") not in _ROUTING:
                 continue
             prev, new = ev.get("previous_value"), ev.get("value")
             if ev["field_name"] == "assignee_id" and new not in (None, ""):

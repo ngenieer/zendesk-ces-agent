@@ -103,7 +103,10 @@ def build_plan(dataset: Path, gold: Path, now: datetime) -> dict:
                 "fake_id": t["id"], "current": is_current, "trap": g["trap"] if is_current else None,
                 "gold_ces": int(g["ces"]) if is_current else None,
                 "requester": req["id"], "subject": t["subject"], "status": t["status"],
-                "created_at": shift.ts(t["created_at"]), "updated_at": shift.ts(t["updated_at"]),
+                # closed tickets carry "last reply + 4 days" (auto-close) as updated_at, which can lie
+                # after the reference time; Zendesk rejects future timestamps, so cap at "now"
+                "created_at": shift.ts(t["created_at"]),
+                "updated_at": min(shift.ts(t["updated_at"]), shift.ts(doc["reference_time"])),
                 "team_path": path,
                 "comments": [{"author": "requester" if c["author_id"] == req["id"] else "agent",
                               "agent_name": None if c["author_id"] == req["id"] else users[c["author_id"]]["name"],

@@ -43,7 +43,8 @@ class MockZendesk:
                 self.fail_once_429 = False
                 return httpx.Response(429, headers={"Retry-After": "0"})
             return httpx.Response(200, json={"ticket": {"id": 7, "requester_id": 50, "subject": "s", "status": "open",
-                                                        "created_at": "2026-11-30T09:00:00Z", "via": {"channel": "email"}}})
+                                                        "created_at": "2026-11-30T09:00:00Z", "via": {"channel": "email"},
+                                                        "tags": ["vip", "ces_topic_billing", "ces_escalated"]}})
         if path == "/tickets/7/comments.json":
             if request.url.params.get("page") == "2":
                 return httpx.Response(200, json={"comments": [
@@ -112,11 +113,12 @@ def test_real_write_assessment_is_one_update_with_private_note(real):
     a = _assessment(7, ces=5)
     zd.write_assessment(7, a, decide(a.ces, a.urgency, a.confidence))
     puts = [b["ticket"] for m, p, b in api.requests if m == "PUT"]
-    assert len(puts) == 1
+    assert len(puts) == 1                     # (plus one GET for the current tags)
     t = puts[0]
     assert t["comment"]["public"] is False and t["comment"]["body"].startswith(NOTE_MARKER)
     assert {cf["value"] for cf in t["custom_fields"]} == {5, "ces_topic_hardware", "ces_urgency_high"}
-    assert REVIEW_TAG in t["additional_tags"]
+    # full list: other tags kept, stale tagger tag and flags replaced, no additional_tags
+    assert t["tags"] == ["vip", REVIEW_TAG, "ces_escalated"] and "additional_tags" not in t
 
 
 def test_real_failed_score_writes_note_but_no_fields(real):
@@ -125,6 +127,7 @@ def test_real_failed_score_writes_note_but_no_fields(real):
     zd.write_assessment(7, a, decide(0, "", "", a.error))
     t = [b["ticket"] for m, p, b in api.requests if m == "PUT"][0]
     assert "custom_fields" not in t and "Scoring failed" in t["comment"]["body"]
+    assert t["tags"] == ["vip", "ces_topic_billing", REVIEW_TAG]  # fields untouched -> their tag stays
 
 
 def test_fake_write_assessment_matches_contract(tmp_path):
@@ -183,7 +186,7 @@ def test_oauth_fetches_token_once_and_sends_bearer():
     handler, calls = _oauth_api()
     zd, auth = _oauth_client(handler)
     zd.me(); zd.me()
-    assert calls == [("token", "client_credentials", None), ("api", "Bearer tok1"), ("api", "Bearer tok1")]
+    assert calls == [("token", "client_credentials", "read write"), ("api", "Bearer tok1"), ("api", "Bearer tok1")]
 
 
 def test_oauth_renews_on_401_once_and_retries():
