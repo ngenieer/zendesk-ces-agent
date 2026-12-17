@@ -111,14 +111,20 @@ What we saw on the live (trial) account:
 3. The job only asks that the result be recorded on the ticket where agents can see it. A field
    does that, and it can be shown in views and reports, which a note cannot.
 
-On the trial account, **any** agent update of an unassigned ticket is still auto-assigned,
-including a field-only update. The cause is Zendesk's single-agent rule: "If there's only one
-agent in an account, then all tickets are automatically assigned to that agent and the agent's
-default group" ([native system ticket rules](https://support.zendesk.com/hc/en-us/articles/4408894213018)).
-The trial has one agent seat. A help desk with several agents does not do this, but that is not
-yet verified on a live account. Until it is, the fact code treats every audit that changes a CES
-field as the agent's own write: its routing changes, and the update that undoes them, are not
-counted as handoffs.
+A field-only update can still be auto-assigned, and the cause is not the comment. Zendesk's
+single-agent rule says: "If there's only one agent in an account, then all tickets are
+automatically assigned to that agent and the agent's default group"
+([native system ticket rules](https://support.zendesk.com/hc/en-us/articles/4408894213018)).
+
+| Agents in the account | Field-only update of an unassigned ticket |
+|---|---|
+| 1 (fresh trial) | assigned to the API user and moved to its default group, even with `assignee_id: null` |
+| 2 (second agent added) | **no** assignee or group change. The audit holds only the field and tag changes |
+
+With two agents we re-scored and re-wrote the 19 demo tickets. The audits showed 0 assignee or
+group changes, 0 comments and 0 notifications. On a single-agent trial, add a second agent before
+running the agent. As a safeguard, the fact code treats every audit that changes a CES field as
+the agent's own write, so routing side effects of such an audit are never counted as handoffs.
 
 ### When the agent scores again
 
