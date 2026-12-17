@@ -70,3 +70,18 @@ def test_agent_write_and_its_restore_are_not_handoffs():
         {"events": [change("group_id", "20", "30")]},                          # real handoff
     ]
     assert _assignee_changes({"audits": audits})[0] == 2
+
+
+def test_field_only_write_marked_by_adapter_is_not_a_handoff():
+    from ces_agent.facts import _assignee_changes
+
+    def change(field, prev, new):
+        return {"type": "Change", "field_name": field, "previous_value": prev, "value": new}
+
+    audits = [
+        {"events": [change("group_id", None, "10")]},
+        {"ces_agent_write": True, "events": [change("555", None, "6"),                 # CES field
+                                             change("assignee_id", None, "99"), change("group_id", "10", "1")]},
+        {"events": [change("assignee_id", "99", None), change("group_id", "1", "10")]},  # restore
+    ]
+    assert _assignee_changes({"audits": audits})[0] == 0

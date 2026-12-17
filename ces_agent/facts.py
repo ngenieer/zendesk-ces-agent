@@ -46,7 +46,8 @@ def _routing_changes(audit: dict) -> dict:
 
 
 def _is_own_write(audit: dict) -> bool:
-    return any(ev.get("type") == "Comment" and str(ev.get("body", "")).startswith(NOTE_MARKER)
+    """Our write: marked by the adapter (it changed a CES field) or, for older runs, held our note."""
+    return audit.get("ces_agent_write", False) or any(ev.get("type") == "Comment" and str(ev.get("body", "")).startswith(NOTE_MARKER)
                for ev in audit.get("events", []))
 
 

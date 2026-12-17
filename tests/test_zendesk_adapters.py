@@ -97,15 +97,16 @@ def test_real_get_ticket_merges_comments_and_audits_with_paging_and_retry(real):
 def test_real_ensure_fields_creates_once_then_reuses(real):
     zd, api = real
     ids = zd.ensure_fields()
-    assert set(ids) == {"ces_score", "ces_topic", "ces_urgency"}
+    assert set(ids) == {"ces_score", "ces_topic", "ces_urgency", "ces_reason"}
     created = [b["ticket_field"] for m, p, b in api.requests if m == "POST"]
-    assert [f["type"] for f in created] == ["integer", "tagger", "tagger"]
+    assert [f["type"] for f in created] == ["integer", "tagger", "tagger", "textarea"]
+    assert all(f["visible_in_portal"] is False for f in created)
     assert {o["value"] for o in created[1]["custom_field_options"]} == {
         "ces_topic_billing", "ces_topic_hardware", "ces_topic_onboarding", "ces_topic_other"}
     # a second client finds them by title instead of creating duplicates
     zd2 = RealZendesk("x", ("a@example.com/token", "t"), transport=httpx.MockTransport(api))
     assert zd2.ensure_fields() == ids
-    assert len([1 for m, p, b in api.requests if m == "POST"]) == 3
+    assert len([1 for m, p, b in api.requests if m == "POST"]) == 4
 
 
 def test_real_write_assessment_is_one_update_with_private_note(real):
@@ -115,8 +116,11 @@ def test_real_write_assessment_is_one_update_with_private_note(real):
     puts = [b["ticket"] for m, p, b in api.requests if m == "PUT"]
     assert len(puts) == 1                     # (plus one GET for the current tags)
     t = puts[0]
-    assert t["comment"]["public"] is False and t["comment"]["body"].startswith(NOTE_MARKER)
-    assert {cf["value"] for cf in t["custom_fields"]} == {5, "ces_topic_hardware", "ces_urgency_high"}
+    assert "comment" not in t                 # a comment would make Zendesk auto-assign the ticket
+    vals = {cf["value"] for cf in t["custom_fields"]}
+    assert {5, "ces_topic_hardware", "ces_urgency_high"} <= vals
+    reason = next(v for v in vals if isinstance(v, str) and v.startswith("CES 5/7"))
+    assert "NEEDS REVIEW" in reason
     # full list: other tags kept, stale tagger tag and flags replaced, no additional_tags
     assert t["tags"] == ["vip", REVIEW_TAG, "ces_escalated"] and "additional_tags" not in t
 
@@ -126,7 +130,8 @@ def test_real_failed_score_writes_note_but_no_fields(real):
     a = _assessment(7, ces=0, error="stop_reason=refusal")
     zd.write_assessment(7, a, decide(0, "", "", a.error))
     t = [b["ticket"] for m, p, b in api.requests if m == "PUT"][0]
-    assert "custom_fields" not in t and "Scoring failed" in t["comment"]["body"]
+    assert "comment" not in t and len(t["custom_fields"]) == 1          # only the reason field
+    assert t["custom_fields"][0]["value"].startswith("Scoring failed")
     assert t["tags"] == ["vip", "ces_topic_billing", REVIEW_TAG]  # fields untouched -> their tag stays
 
 
@@ -136,8 +141,10 @@ def test_fake_write_assessment_matches_contract(tmp_path):
     a = _assessment(tid, ces=4)
     zd.write_assessment(tid, a, decide(a.ces, a.urgency, a.confidence))
     t = zd.get_ticket(tid)
-    assert {cf["id"]: cf["value"] for cf in t["custom_fields"]} == {"ces_score": 4, "ces_topic": "hardware", "ces_urgency": "high"}
-    assert t["comments"][-1]["public"] is False and t["comments"][-1]["body"].startswith(NOTE_MARKER)
+    cf = {c["id"]: c["value"] for c in t["custom_fields"]}
+    assert {k: cf[k] for k in ("ces_score", "ces_topic", "ces_urgency")} == {"ces_score": 4, "ces_topic": "hardware", "ces_urgency": "high"}
+    assert cf["ces_reason"].startswith("CES 4/7")
+    assert not any(c["body"].startswith(NOTE_MARKER) for c in t["comments"])   # no comment written
     assert REVIEW_TAG in t["tags"]
     assert json.loads((tmp_path / "state.json").read_text())  # persisted separately
     # the dataset file itself is untouched

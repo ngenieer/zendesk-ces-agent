@@ -91,10 +91,41 @@ Accounts that use API tokens can leave the OAuth pair empty and set `ZENDESK_EMA
 
 * **Tags:** when one update sets tagger custom fields, Zendesk ignores `additional_tags` in the same
   request. The agent therefore reads the current tags and sends the full `tags` list.
-* **Auto-assignment:** a comment on an unassigned ticket assigns the ticket to the commenting agent
-  and moves it to that agent's default group. This happens with a private note and even with
-  `assignee_id: null` in the same request. An update without a comment does not do this.
-  The fact code ignores our own write and the update that undoes it, so neither counts as a
-  handoff. How the agent avoids moving tickets out of their queue is still open: see the stage
-  2 notes.
+* **Auto-assignment on the trial account:** see "Why a field, not a note" below.
 * **Imports:** the Ticket Import API runs no triggers and rejects an `updated_at` in the future.
+
+### Why a field, not a note
+
+The agent writes its reason to a **"CES reason" field** (multi-line, agents only), not to an
+internal note. Score, topic, urgency, reason and tags all go in one ticket update, and that update
+has no comment.
+
+What we saw on the live (trial) account:
+
+1. A private note on an unassigned ticket assigned the ticket to the API user and moved it to
+   that user's default group. Sending `assignee_id: null` in the same request did not stop it.
+2. A note followed by an update that puts assignee and group back was rejected as a design. A
+   person could assign the ticket between the two calls, and the restore would undo their work.
+   The client's core problem is tickets bouncing between agents, so the agent must not add
+   assignment history of its own.
+3. The job only asks that the result be recorded on the ticket where agents can see it. A field
+   does that, and it can be shown in views and reports, which a note cannot.
+
+On the trial account, **any** agent update of an unassigned ticket is still auto-assigned,
+including a field-only update. The cause is Zendesk's single-agent rule: "If there's only one
+agent in an account, then all tickets are automatically assigned to that agent and the agent's
+default group" ([native system ticket rules](https://support.zendesk.com/hc/en-us/articles/4408894213018)).
+The trial has one agent seat. A help desk with several agents does not do this, but that is not
+yet verified on a live account. Until it is, the fact code treats every audit that changes a CES
+field as the agent's own write: its routing changes, and the update that undoes them, are not
+counted as handoffs.
+
+### When the agent scores again
+
+A ticket is scored again only when its comments or its event-driven facts change: handoffs, the
+customer's other tickets, follow-ups. Time passing alone does not count. Without this rule, a ticket
+getting a day older would produce a new score and a new write every day.
+
+The trade-off is that a ticket nobody touches keeps the score it had when it last changed, even
+as the customer waits longer. A daily sweep of open tickets can cover that later. It would be a
+deliberate, rate-limited job, not a side effect of polling.

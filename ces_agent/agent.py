@@ -5,9 +5,9 @@
 
 ZENDESK_MODE=fake|real selects the adapter (see .env.example).
 
-Loop guard: a ticket is (re)scored only when its *customer-facing activity* changed since the
-last scoring. The activity signature ignores our own internal notes, our fields and our tags, so
-the agent's own write never triggers another score.
+Loop guard: a ticket is (re)scored only when its comments or its event-driven facts (handoffs,
+the customer's other tickets, follow-ups) changed since the last scoring. Our own fields and tags
+are ignored, and so is the passage of time, so the agent's own write never triggers another score.
 """
 
 from __future__ import annotations
@@ -29,18 +29,24 @@ from .scorer import Assessment, Scorer, make_scorer
 from .zendesk import NOTE_MARKER, RealZendesk, ZendeskClient, make_zendesk
 
 
+# Facts that only move when something happens on the ticket or to the customer. Time-based facts
+# (days_since_first_contact, hours_since_last_agent_reply) are left out on purpose: a ticket
+# getting a day older must not cause a new score and a new write.
+SIGNATURE_FACTS = ("recent_prior_tickets", "older_tickets", "assignee_changes", "distinct_assignees",
+                   "customer_comments", "customer_follow_ups", "agent_public_replies", "last_comment_by",
+                   "channel")
+
+
 def activity_signature(ticket: dict, zd: ZendeskClient) -> str:
-    """Hash of everything that can change the effort score, and nothing we write ourselves."""
+    """Hash of the customer's comments and the event-driven facts; nothing we write ourselves.
+
+    Our fields and tags are not part of it, and notes written by earlier versions (NOTE_MARKER)
+    are skipped, so the agent's own write never triggers another score.
+    """
     comments = [(c["author_id"], c["created_at"], c["public"]) for c in ticket.get("comments", [])
                 if not c["body"].startswith(NOTE_MARKER)]
-    facts = compute_facts(ticket, zd.requester_tickets(ticket["requester_id"]), zd.now())
-    key = {
-        "comments": comments,
-        "reassignments": facts.assignee_changes,
-        "recent_prior_tickets": facts.recent_prior_tickets,
-        "status": ticket.get("status"),
-        "day": facts.days_since_first_contact,  # a ticket getting older can raise effort
-    }
+    facts = compute_facts(ticket, zd.requester_tickets(ticket["requester_id"]), zd.now()).as_dict()
+    key = {"comments": comments, **{k: facts[k] for k in SIGNATURE_FACTS}}
     return hashlib.sha256(json.dumps(key, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 

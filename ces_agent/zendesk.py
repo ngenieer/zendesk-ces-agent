@@ -10,11 +10,12 @@ dicts: a ticket with its "comments" and "audits" merged in, so the scorer and th
 
 Write contract:
   ensure_fields()                  -> {"ces_score": id, "ces_topic": id, "ces_urgency": id}
-  write_assessment(id, a, d)       ONE ticket update: custom fields + internal note + tags,
-                                   so a single audit holds the whole decision.
+  write_assessment(id, a, d)       ONE ticket update: custom fields (score, topic, urgency,
+                                   reason) + tags, so a single audit holds the whole decision.
+                                   No comment is written (see README, "Why a field, not a note").
 
 Loop guard: our own update is itself a "ticket updated" event. The agent compares an activity
-signature that ignores our notes, fields and tags (ces_agent/agent.py), so it never re-scores
+signature that ignores our fields and tags (and notes written by earlier versions) (ces_agent/agent.py), so it never re-scores
 because of its own write.
 """
 
@@ -35,7 +36,8 @@ if TYPE_CHECKING:
     from .decision import Decision
     from .scorer import Assessment
 
-FIELD_TITLES = {"ces_score": "CES score", "ces_topic": "CES topic", "ces_urgency": "CES urgency"}
+FIELD_TITLES = {"ces_score": "CES score", "ces_topic": "CES topic", "ces_urgency": "CES urgency",
+                "ces_reason": "CES reason"}
 TOPIC_VALUES = ["billing", "hardware", "onboarding", "other"]
 URGENCY_VALUES = ["low", "normal", "high", "urgent"]
 REVIEW_TAG = "ces_needs_review"
@@ -52,11 +54,12 @@ class ZendeskClient(Protocol):
     def ticket_url(self, ticket_id: int) -> str: ...
 
 
-def format_note(a: "Assessment", d: "Decision") -> str:
+def format_reason(a: "Assessment", d: "Decision") -> str:
+    """Text for the "CES reason" field (multi-line, agents only)."""
     if a.error:
-        return (f"{NOTE_MARKER} Scoring failed: {a.error}. No score was written. "
+        return (f"Scoring failed: {a.error}. The score fields keep their previous values. "
                 f"Please assess this ticket manually. (model {a.model}, prompt {a.prompt_version})")
-    lines = [f"{NOTE_MARKER} CES {a.ces}/7 · {a.topic}"
+    lines = [f"CES {a.ces}/7 · {a.topic}"
              + (f" (+{a.secondary_topic})" if a.secondary_topic not in ("", "none") else "")
              + f" · urgency {a.urgency} · confidence {a.confidence}",
              "", f"Why: {a.reason}", ""]
@@ -121,16 +124,18 @@ class FakeZendesk:
 
     def write_assessment(self, ticket_id: int, a: "Assessment", d: "Decision") -> None:
         t = self._tickets[ticket_id]
-        values = {} if a.error else {"ces_score": a.ces, "ces_topic": a.topic, "ces_urgency": a.urgency}
-        for cf in t["custom_fields"]:
-            if cf["id"] in values:
-                cf["value"] = values[cf["id"]]
+        values = {"ces_reason": format_reason(a, d)}
+        if not a.error:
+            values.update(ces_score=a.ces, ces_topic=a.topic, ces_urgency=a.urgency)
+        fields = {cf["id"]: cf for cf in t["custom_fields"]}
+        for k, v in values.items():
+            if k in fields:
+                fields[k]["value"] = v
+            else:
+                t["custom_fields"].append({"id": k, "value": v})
         add, remove = assessment_tags(a, d)
         t["tags"] = sorted((set(t["tags"]) | set(add)) - set(remove))
-        ts = self._now.isoformat().replace("+00:00", "Z")
-        t["comments"].append({"id": max(c["id"] for c in t["comments"]) + 1, "author_id": 1, "public": False,
-                              "body": format_note(a, d), "created_at": ts, "via": {"channel": "api"}})
-        t["updated_at"] = ts
+        t["updated_at"] = self._now.isoformat().replace("+00:00", "Z")
         if self.state_path:
             self.state_path.write_text(json.dumps(self.doc, ensure_ascii=False, indent=1))
 
@@ -259,6 +264,10 @@ class RealZendesk:
         t["comments"] = [{"id": c["id"], "author_id": c["author_id"], "public": c["public"], "body": c["body"],
                           "created_at": c["created_at"], "via": c.get("via", {})} for c in comments]
         t["audits"] = self._paged(f"/tickets/{ticket_id}/audits.json", "audits")
+        own = {str(v) for v in self.ensure_fields().values()}
+        for a in t["audits"]:  # mark our writes so the fact code can skip their side effects
+            if any(str(e.get("field_name")) in own for e in a.get("events", [])):
+                a["ces_agent_write"] = True
         return t
 
     def requester_tickets(self, requester_id: int) -> list[dict]:
@@ -295,6 +304,7 @@ class RealZendesk:
                           "custom_field_options": [{"name": v, "value": f"ces_topic_{v}"} for v in TOPIC_VALUES]},
             "ces_urgency": {"type": "tagger", "description": "Urgency set by the CES agent.",
                             "custom_field_options": [{"name": v, "value": f"ces_urgency_{v}"} for v in URGENCY_VALUES]},
+            "ces_reason": {"type": "textarea", "description": "Why the CES agent gave this score (agents only)."},
         }
         for key, title in FIELD_TITLES.items():
             if key in self._field_ids:
@@ -315,16 +325,16 @@ class RealZendesk:
         current = self.request("GET", f"/tickets/{ticket_id}.json")["ticket"]["tags"]
         keep = [t for t in current if t not in remove + add] if a.error else [
             t for t in current if t not in remove + add and not t.startswith(("ces_topic_", "ces_urgency_"))]
-        body = {"ticket": {
-            "comment": {"body": format_note(a, d), "public": False},
-            "tags": keep + add,
-        }}
+        # No comment: a comment (even a private note) on an unassigned ticket makes Zendesk assign
+        # it to us and move it to our default group. Fields + tags only -> no routing side effects.
+        fields = [{"id": ids["ces_reason"], "value": format_reason(a, d)}]
         if not a.error:  # a failed score leaves the previous values in place
-            body["ticket"]["custom_fields"] = [
+            fields += [
                 {"id": ids["ces_score"], "value": a.ces},
                 {"id": ids["ces_topic"], "value": f"ces_topic_{a.topic}"},
                 {"id": ids["ces_urgency"], "value": f"ces_urgency_{a.urgency}"},
             ]
+        body = {"ticket": {"custom_fields": fields, "tags": keep + add}}
         self.request("PUT", f"/tickets/{ticket_id}.json", json=body)
 
 
