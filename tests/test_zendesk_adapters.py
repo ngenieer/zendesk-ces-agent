@@ -243,3 +243,14 @@ def test_real_write_correction_is_one_field_only_update(real):
     assert vals[:3] == [2, "ces_topic_billing", "ces_urgency_low"] and vals[3].startswith("Corrected by a reviewer")
     assert "ces_reviewed" in puts[0]["tags"] and "ces_needs_review" not in puts[0]["tags"]
     assert "ces_topic_billing" not in puts[0]["tags"]          # tagger tags come from the fields
+
+
+def test_reason_field_uses_human_signal_labels():
+    from ces_agent.decision import decide
+    from ces_agent.zendesk import format_reason
+    a = _assessment(7, ces=5)
+    a.effort_signals = [{"type": "multiple_handoffs", "evidence": "1 assignee change"},
+                        {"type": "follow_ups", "evidence": "2 follow-ups"}]
+    text = format_reason(a, decide(5, "high", "high"))
+    assert "- handoff: 1 assignee change" in text and "- follow-ups: 2 follow-ups" in text
+    assert "multiple_handoffs" not in text

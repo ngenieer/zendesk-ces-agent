@@ -6,6 +6,42 @@ writes the result back to the ticket, and escalates high-effort tickets to Slack
 * Dataset and labelling rules: `data/labeling_rules.md`
 * Latest backtest: `reports/backtest.md` (notes: `reports/backtest_notes.md`)
 
+## Demo results
+
+**Backtest on 91 synthetic tickets**, Claude Sonnet, 3 runs each, prompt `v1-a481d713`. The
+expected answers are **synthetic labels computed by rules** (`data/labeling_rules.md`), not
+judgements by a real support team.
+
+* CES within ±1 of the label: 93%. Quadratic weighted kappa: 0.88.
+* High-effort recall: 100%. Precision: 69%.
+* Topic: 100%. Urgency: 86%.
+* Same escalation decision across runs: 97%.
+
+Full report: `reports/backtest.md`.
+
+![CES confusion matrix](docs/ces_confusion.png)
+![Results on trap tickets](docs/trap_results.png)
+
+**Live Zendesk run on 19 tickets** loaded through the API into a trial account (14 of them are
+trap cases):
+
+* exact CES: 14/19, within ±1: 17/19
+* high-effort recall: 9/9, false alarms: 0
+* topic: 19/19, urgency: 19/19
+
+Every write was a single field-only update: 0 assignee or group changes, 0 comments, 0
+notifications.
+
+![Zendesk ticket with the four CES fields](docs/zendesk-ticket.png)
+*Ticket #8 in Zendesk: CES score, topic, urgency and reason, written by the agent as fields.*
+
+![Slack alerts in the hardware channel](docs/slack-hardware.png)
+*Three escalations routed to the hardware channel, each with the reason, up to three effort signals and a link to the ticket.*
+
+![Review page](docs/review-page.png)
+*Review page: tickets that need review come first. A lead corrects a score with a reason, and the
+correction is written to Zendesk and logged.*
+
 ## Consistency design
 
 The same ticket should get the same score, and two similar tickets should get similar scores.

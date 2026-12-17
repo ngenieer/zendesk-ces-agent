@@ -85,3 +85,11 @@ def test_html_escapes_text(tmp_path):
                          "escalated": 0, "source": "agent", "reason": "<script>alert(1)</script>"}],
                        lambda t: f"https://x/{t}")
     assert "<script>alert" not in html and "&lt;script&gt;" in html
+
+
+def test_reason_is_shown_in_full_with_hover_text():
+    from ces_agent.review import render_page
+    long = "First ticket on this problem, but the customer was transferred once to Onboarding " * 3
+    html = render_page([{"id": 1, "ticket_id": 5, "ces": 3, "topic": "other", "urgency": "low", "needs_review": 0,
+                         "escalated": 0, "source": "agent", "reason": long}], lambda t: f"https://x/{t}")
+    assert html.count(long.strip()) == 2                        # visible text + title tooltip, not cut mid-word

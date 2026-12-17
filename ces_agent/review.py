@@ -48,7 +48,9 @@ a.t { color:var(--accent); font-weight:600; text-decoration:none; }
 .chip.review { color:var(--warn); border-color:#f3c98b; background:#fff; }
 .chip.esc { color:#fff; background:var(--accent); border-color:var(--accent); }
 .chip.human { color:var(--ok); border-color:#9bd3ae; }
-.reason { color:var(--muted); max-width:340px; font-size:12px; }
+.reason { color:var(--muted); max-width:380px; font-size:12px; }
+.reason div { display:-webkit-box; -webkit-line-clamp:3; line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.reason div:hover { -webkit-line-clamp:unset; line-clamp:unset; overflow:visible; }
 form.fix { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
 form.fix select, form.fix input[type=text] { font:inherit; padding:4px 6px; border:1px solid #cdd4de; border-radius:5px; background:#fff; }
 form.fix input[type=text] { width:200px; }
@@ -70,12 +72,12 @@ def render_page(rows: list[dict], url_for, flash: str = "", error: str = "") -> 
         chips = ("<span class='chip review'>needs review</span>" if r["needs_review"] else "") + \
                 ("<span class='chip esc'>escalated</span>" if r["escalated"] else "") + \
                 ("<span class='chip human'>corrected</span>" if r["source"] == "human" else "")
-        reason = escape((r["reason"] or "")[:160])
+        reason = escape(r["reason"] or "")
         body.append(f"""<tr class="{'review' if r['needs_review'] else ''}">
 <td><a class="t" href="{escape(url_for(tid))}" target="_blank" rel="noopener">#{tid}</a></td>
 <td class="num">{r['ces'] if r['ces'] is not None else '–'}</td>
 <td>{escape(r['topic'] or '–')}</td><td>{escape(r['urgency'] or '–')}</td>
-<td>{chips}</td><td class="reason">{reason}</td>
+<td>{chips}</td><td class="reason"><div title="{reason}">{reason}</div></td>
 <td><form class="fix" method="post" action="/tickets/{tid}/correct">
 <select name="ces" aria-label="CES">{_options(range(1, 8), r['ces'])}</select>
 <select name="topic" aria-label="Topic">{_options(TOPICS, r['topic'])}</select>

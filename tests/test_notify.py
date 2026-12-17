@@ -134,7 +134,8 @@ def test_reason_field_round_trip():
                    "llm", "m", "v1", "sha")
     reason, signals = parse_reason_field(format_reason(a, decide(6, "high", "high")))
     assert reason == "Fourth contact about one refund."
-    assert signals == a.effort_signals
+    assert signals == [{"type": "repeat contact", "evidence": "fourth ticket: same refund"},
+                       {"type": "long wait", "evidence": "6 days"}]   # human labels, as in Slack
 
 
 def test_agent_escalates_once_per_score(tmp_path):
@@ -158,7 +159,7 @@ def test_agent_escalates_once_per_score(tmp_path):
 
 
 def test_signal_labels_match_the_count():
-    from ces_agent.notify import signal_label
+    from ces_agent.labels import signal_label
     assert signal_label("multiple_handoffs", "1 assignee change; note 'Reassigning to Billing'") == "handoff"
     assert signal_label("multiple_handoffs", "3 assignee changes") == "handoffs"
     assert signal_label("multiple_handoffs", "moved Billing -> L2") == "handoffs"

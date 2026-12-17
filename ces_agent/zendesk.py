@@ -30,7 +30,8 @@ from typing import TYPE_CHECKING, Protocol
 
 import httpx
 
-from .facts import NOTE_MARKER  # re-exported: the scorer and agent import it from here
+from .facts import NOTE_MARKER
+from .labels import signal_label  # re-exported: the scorer and agent import it from here
 
 if TYPE_CHECKING:
     from .decision import Decision
@@ -80,7 +81,7 @@ def format_reason(a: "Assessment", d: "Decision") -> str:
              "", f"Why: {a.reason}", ""]
     if a.effort_signals:
         lines.append("Effort signals:")
-        lines += [f"- {s['type']}: {s['evidence']}" for s in a.effort_signals]
+        lines += [f"- {signal_label(s['type'], s['evidence'])}: {s['evidence']}" for s in a.effort_signals]
         lines.append("")
     action = "Escalated to Slack" if d.escalate else "Not escalated"
     if d.needs_review:
