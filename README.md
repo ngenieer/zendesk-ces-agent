@@ -1,12 +1,20 @@
 # Zendesk CES Agent
 
-Work in progress. This agent scores Customer Effort (CES 1-7), topic and urgency on Zendesk tickets,
-writes the result back to the ticket, and escalates high-effort tickets to Slack.
+An AI agent that reads each open Zendesk ticket together with the customer's history. It
+estimates how much effort the customer has spent so far (Customer Effort Score, 1-7), classifies
+the topic and urgency, and writes the result to the ticket. It posts high-effort tickets to the
+right Slack channel while they can still be rescued. Support leads correct scores on a small
+review page, and every score and correction is logged. A backtest harness measures accuracy,
+missed high-effort tickets and run-to-run consistency before anyone relies on the scores.
 
-* Dataset and labelling rules: `data/labeling_rules.md`
-* Latest backtest: `reports/backtest.md` (notes: `reports/backtest_notes.md`)
+It runs fully offline by default, with a fake Zendesk, console alerts and a stub scorer. It has
+also run end to end against a live Zendesk trial account and a Slack workspace.
 
-## Demo results
+* Specification and design decisions: [`docs/SPEC.md`](docs/SPEC.md)
+* Labelling rules for the synthetic dataset: [`data/labeling_rules.md`](data/labeling_rules.md)
+* Backtest report: [`reports/backtest.md`](reports/backtest.md), notes in [`reports/backtest_notes.md`](reports/backtest_notes.md)
+
+## Results
 
 **Backtest on 91 synthetic tickets**, Claude Sonnet, 3 runs each, prompt `v1-a481d713`. The
 expected answers are **synthetic labels computed by rules** (`data/labeling_rules.md`), not
@@ -42,194 +50,199 @@ notifications.
 *Review page: tickets that need review come first. A lead corrects a score with a reason, and the
 correction is written to Zendesk and logged.*
 
-## Consistency design
+## Architecture
+
+```mermaid
+flowchart LR
+    ZD[(Zendesk)] -- "poll: updated tickets" --> AG[agent.py<br/>loop guard]
+    AG --> FX[facts.py<br/>counts history in code]
+    FX --> SC[scorer.py<br/>Claude, fixed rubric,<br/>structured output]
+    SC --> DC[decision.py<br/>escalate / needs review]
+    DC -- "one field-only update" --> ZD
+    DC -- "CES ≥ 5 or urgent" --> NT[notify.py<br/>Slack webhook per topic]
+    DC --> DB[(SQLite<br/>decisions · alerts)]
+    RV[review.py<br/>FastAPI page] -- correction --> ZD
+    RV --> DB
+    BT[backtest.py] --> SC
+```
+
+| Module | Role |
+|---|---|
+| `ces_agent/zendesk.py` | `ZendeskClient` interface. `FakeZendesk` (JSON file) and `RealZendesk` (REST v2, OAuth). |
+| `ces_agent/facts.py` | Counts prior tickets, handoffs, follow-ups and waiting time. Skips the agent's own writes. |
+| `ces_agent/prompt.py` | The rubric and the output schema. Their hash is the `prompt_version`. |
+| `ces_agent/scorer.py` | `LLMScorer` (Claude), `ReplayScorer` (recorded responses), `StubScorer` (offline heuristic). |
+| `ces_agent/decision.py` | Escalation threshold and the CES 4-5 review band. |
+| `ces_agent/agent.py` | `score` and `poll` commands. Writes back, escalates, logs. |
+| `ces_agent/notify.py` | Slack Block Kit alerts, per-topic routing, SQLite dedupe. |
+| `ces_agent/review.py`, `store.py` | Review page, `decisions` table, CSV export. |
+| `ces_agent/backtest.py` | Metrics, charts and the report. |
+| `ces_agent/dataset/` | Synthetic tickets whose labels come from rules (see below). |
+
+## How scores stay consistent
 
 The same ticket should get the same score, and two similar tickets should get similar scores.
 
-1. **A fixed rubric in the prompt.** `ces_agent/prompt.py` defines every CES level, the rules
-   ("tone is not effort", "one transfer is normal") and invented anchor examples. The rubric
-   text and the output schema are hashed into a `prompt_version`, which is stored with every
-   decision. A wording change is a new version and needs a new backtest.
-2. **Signals before the score.** The output schema puts `effort_signals` (type plus evidence)
-   before `ces`, so the score has to follow from evidence a support lead can check.
-3. **Facts are computed by code.** Prior tickets in the last 30 days, reassignments,
-   follow-ups, days open and hours since the last agent reply are computed in
-   `ces_agent/facts.py` and given to the model as exact numbers. The model judges, but it
-   does not count.
-4. **Schema-enforced output.** Responses use structured outputs (`output_config.format` with a
-   JSON schema). Enums fix the allowed values of CES, topic, urgency and signal types.
-5. **Provenance on every result.** The stored record holds the model id the API reports, the
-   prompt version, a hash of the exact input, token usage, cost and latency.
+1. **A fixed rubric.** `ces_agent/prompt.py` defines every CES level, rules such as "tone is not
+   effort" and "one transfer is normal", and invented anchor examples. The rubric text and the
+   schema are hashed into a `prompt_version`, which is stored with every decision. A change in
+   wording is a new version and needs a new backtest.
+2. **Signals before the score.** The schema puts `effort_signals` (each with a type and evidence)
+   before `ces`, so the score must follow from evidence a lead can check.
+3. **Facts are computed by code.** Prior tickets in the last 30 days, handoffs, follow-ups, days
+   open and hours since the last agent reply are computed in `facts.py` and given to the model as
+   numbers. The model judges, but it does not count.
+4. **Schema-enforced output.** Structured outputs use a JSON schema with enums for CES, topic,
+   urgency and signal types.
+5. **Provenance.** Every result stores the model id, the prompt version, a hash of the exact input,
+   token usage, cost and latency.
 
-### Model constraints, and what we do instead
-
-* **No `temperature` setting.** Current Claude models (for example `claude-sonnet-5-5`) reject
-  non-default sampling parameters. Run-to-run variation therefore cannot be switched off with a
-  knob. It is **measured** instead: the backtest scores every ticket 3 times independently and
-  reports how often the CES value and the escalation decision change. Variation is kept low by
-  the fixed rubric, the code-computed facts and the narrow output schema, not by sampling settings.
-* **No forced `tool_choice`.** Forcing a tool call returns an error on these models.
-  Structured outputs give the same guarantee of valid JSON without a tool call.
-* **No silent model fallback.** A refusal or API error is stored as an error and the ticket is
-  flagged for manual review. Retrying on a different model would mix two scoring behaviours in
-  one queue.
+**Model constraints:**
+* Current Claude models reject `temperature`, so run-to-run variation cannot be switched off. The
+  backtest **measures** it instead: every ticket is scored 3 times.
+* Forced `tool_choice` is rejected too, so structured outputs are used instead.
+* A refusal or API error is never silently retried on another model. The ticket goes to manual
+  review instead.
 
 ### The review band (CES 4-5)
 
-Measured variation is not spread evenly. It clusters at the escalation threshold. In two Sonnet
-backtests (546 assessments in total):
+Variation between runs clusters at the escalation threshold. In two backtests (546 assessments):
 
-* every ticket whose escalation decision changed between runs had predictions of only 4 and 5;
-* 58 of the 60 wrong escalation decisions were predictions of 5 (the other 2 were 6);
-* no prediction of 4 or lower missed a high-effort ticket.
+* every escalation decision that changed between runs involved only scores of 4 and 5;
+* 58 of the 60 wrong escalation decisions were scores of 5.
 
-So a score of 4 or 5, or a `low` confidence, sets `needs_review` (`ces_agent/decision.py`):
+So a score of 4 or 5, or `low` confidence, sets `needs_review`:
 
 | Score | Slack alert | Ticket |
 |---|---|---|
-| CES ≥ 6, or urgent | yes | fields + internal note |
-| CES 5 | yes, marked "please check" | fields + note + tag `ces_needs_review` |
-| CES 4 | no | fields + note + tag `ces_needs_review`, so it shows in the lead's review view |
-| CES ≤ 3 | no | fields + note |
+| CES ≥ 6, or urgent | yes | fields |
+| CES 5 | yes, marked "Needs review" | fields + tag `ces_needs_review` |
+| CES 4 | no | fields + tag `ces_needs_review`, so the ticket appears in the lead's review queue |
+| CES ≤ 3 | no | fields |
 
-In the backtests the flag covered about a third of tickets, every decision flip, and 58 of the 60
-wrong escalation decisions. The other 2 were predictions of 6 on gold-4 tickets: an alert the
-lead can dismiss, not a missed customer. The band was chosen from the same synthetic data it is evaluated on. Its width must be
-checked again on the client's tickets during shadow mode.
+The band was chosen on the same synthetic data it is evaluated on. Its width must be checked
+again on real tickets in shadow mode.
 
-## Zendesk authentication
+## What the live Zendesk connection taught us
 
-The default is a **confidential OAuth client with the client-credentials grant**: no user password
-or long-lived API token sits in the config.
+These came up only against a real account. Details are in [`docs/SPEC.md`](docs/SPEC.md#7-design-changes-during-implementation).
 
-1. Admin Center > Apps and integrations > APIs > OAuth clients > Add client.
-   Client kind: Confidential. Grant type: Client credentials. Scopes: leave the list empty (all
-   scopes allowed) or make sure it includes `read` and `write`.
-2. Put `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_CLIENT_ID` and `ZENDESK_OAUTH_CLIENT_SECRET` in `.env`.
+* **OAuth scope.** With the client-credentials grant, a token requested **without** a scope is
+  still issued, but every call returns 403. A scope outside the client's allowed scopes is rejected
+  with 400 `invalid_scope`. The agent requests `read write`.
+* **Internal notes cause auto-assignment.** A private note on an unassigned ticket assigned the
+  ticket to the API user and moved it to that user's default group, even with `assignee_id: null`.
+  The agent therefore writes its reason to a **`CES reason` field**, in **one field-only update**,
+  and never moves a ticket out of its queue. Undoing the assignment after the note was rejected as
+  a design: it would race with people assigning tickets, and add the assignment churn the client
+  wants less of.
+* **The single-agent rule.** On an account with only one agent, Zendesk assigns every ticket to
+  that agent, even on a field-only update. With a second agent seat, field-only updates caused
+  **0 assignee or group changes**, verified in the ticket audits.
+* **Tags.** When an update also sets dropdown fields, Zendesk drops `additional_tags`. The agent
+  sends the full `tags` list.
+* **Imports.** The Ticket Import API runs no triggers, which is how the demo tickets were loaded
+  without sending email. It rejects timestamps in the future.
+* **Loop guard.** The agent's own update is a "ticket updated" event. A ticket is scored again
+  only when its comments or event-driven facts change. Time passing alone does not count. Audits
+  that change a CES field are recognised as the agent's own and never counted as handoffs.
 
-At runtime the agent posts to `https://{subdomain}.zendesk.com/oauth/tokens` with
-`scope=read write` and sends the access token as `Authorization: Bearer`. The token is kept in
-memory only, renewed 60 s before `expires_in` runs out, and renewed once more if the API answers
-401. It is never logged.
+## Running it
 
-Two things we hit while setting this up:
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
-* The token request must name a scope. Without one, Zendesk still issues a token, but it carries
-  no scopes and every API call returns 403 "missing the following required scopes".
-* The requested scope must be within the client's allowed scopes. A client limited to a few
-  specific scopes rejects `read write` with 400 `invalid_scope`.
-  `ZENDESK_OAUTH_SCOPE` overrides the default if you need narrower scopes.
-
-Accounts that use API tokens can leave the OAuth pair empty and set `ZENDESK_EMAIL` +
-`ZENDESK_API_TOKEN` instead (basic auth as `{email}/token`).
-
-### Zendesk behaviours found on a live account
-
-* **Tags:** when one update sets tagger custom fields, Zendesk ignores `additional_tags` in the same
-  request. The agent therefore reads the current tags and sends the full `tags` list.
-* **Auto-assignment on the trial account:** see "Why a field, not a note" below.
-* **Imports:** the Ticket Import API runs no triggers and rejects an `updated_at` in the future.
-
-### Why a field, not a note
-
-The agent writes its reason to a **"CES reason" field** (multi-line, agents only), not to an
-internal note. Score, topic, urgency, reason and tags all go in one ticket update, and that update
-has no comment.
-
-What we saw on the live (trial) account:
-
-1. A private note on an unassigned ticket assigned the ticket to the API user and moved it to
-   that user's default group. Sending `assignee_id: null` in the same request did not stop it.
-2. A note followed by an update that puts assignee and group back was rejected as a design. A
-   person could assign the ticket between the two calls, and the restore would undo their work.
-   The client's core problem is tickets bouncing between agents, so the agent must not add
-   assignment history of its own.
-3. The job only asks that the result be recorded on the ticket where agents can see it. A field
-   does that, and it can be shown in views and reports, which a note cannot.
-
-A field-only update can still be auto-assigned, and the cause is not the comment. Zendesk's
-single-agent rule says: "If there's only one agent in an account, then all tickets are
-automatically assigned to that agent and the agent's default group"
-([native system ticket rules](https://support.zendesk.com/hc/en-us/articles/4408894213018)).
-
-| Agents in the account | Field-only update of an unassigned ticket |
-|---|---|
-| 1 (fresh trial) | assigned to the API user and moved to its default group, even with `assignee_id: null` |
-| 2 (second agent added) | **no** assignee or group change. The audit holds only the field and tag changes |
-
-With two agents we re-scored and re-wrote the 19 demo tickets. The audits showed 0 assignee or
-group changes, 0 comments and 0 notifications. On a single-agent trial, add a second agent before
-running the agent. As a safeguard, the fact code treats every audit that changes a CES field as
-the agent's own write, so routing side effects of such an audit are never counted as handoffs.
-
-### When the agent scores again
-
-A ticket is scored again only when its comments or its event-driven facts change: handoffs, the
-customer's other tickets, follow-ups. Time passing alone does not count. Without this rule, a ticket
-getting a day older would produce a new score and a new write every day.
-
-The trade-off is that a ticket nobody touches keeps the score it had when it last changed, even
-as the customer waits longer. A daily sweep of open tickets can cover that later. It would be a
-deliberate, rate-limited job, not a side effect of polling.
-
-## Slack escalation
-
-Escalations go to Slack through **Incoming Webhooks**, one per channel. No Slack app scopes or
-bot token are needed.
-
-| Topic | `.env` key |
-|---|---|
-| billing | `SLACK_WEBHOOK_BILLING` |
-| hardware | `SLACK_WEBHOOK_HARDWARE` |
-| onboarding | `SLACK_WEBHOOK_ONBOARDING` |
-| other | `SLACK_WEBHOOK_DEFAULT`, or the onboarding webhook if that is empty |
-
-Only `other` falls back. If the billing or hardware webhook is missing, the alert is logged as
-failed instead of being posted to another team's channel. Webhook URLs are secrets: they are
-never printed, and errors name the `.env` key, not the URL.
-
-**What an alert holds:**
-* the CES score, topic and urgency
-* the model's one-line reason
-* up to three effort signals
-* an "Open in Zendesk" button
-* a "Needs review" mark for scores in the 4-5 band
-
-It never holds the requester's name or email. Email addresses and phone numbers in free text are
-masked as a safety net.
-
-**When an alert is posted:** a ticket is posted the first time it is escalated, and again only if
-its score goes up. Every attempt (sent, skipped, failed) is a row in the SQLite `alerts` table
-(`data/ces_agent.sqlite3`), so a failed post is retried at the next scoring and the history can be
-audited.
-
-```
-python -m ces_agent.agent --notify slack score 123             # score, write back, escalate
-python -m ces_agent.notify send 123 --dry-run                  # preview routing + Block Kit payload
-python -m ces_agent.notify send 123                            # post an already-scored ticket (reads Zendesk only)
+```bash
+uv sync
+uv run pytest                                   # 58 tests, offline
+cp .env.example .env                            # defaults: fake Zendesk, console alerts
 ```
 
-## Review page and decision log
+**Offline, no keys:**
 
+```bash
+uv run python -m ces_agent.dataset.generate                       # regenerate the synthetic dataset
+uv run python -m ces_agent.backtest data/tickets.json --mode replay \
+    --record reports/runs/20261216T2341-claude-sonnet-5-5-low-v1-a481d713.jsonl  # recorded responses
+uv run python -m ces_agent.agent --zendesk fake --scorer stub score 44606 44623
+uv run python -m ces_agent.review --zendesk fake --backfill       # http://127.0.0.1:8765
 ```
-python -m ces_agent.review --zendesk real --backfill   # http://127.0.0.1:8765
+
+**With Claude** (`ANTHROPIC_API_KEY` in `.env`):
+
+```bash
+uv run python -m ces_agent.backtest data/tickets.json --runs 3 --record reports/runs/new.jsonl
 ```
 
-* **What the page shows:** the latest decision for each ticket, with tickets that need review
-  first. Each row has a link to the Zendesk ticket, CES, topic, urgency, flags and the reason.
-* **Correcting a score:** set CES, topic and urgency, then write a reason, which is required.
-  Saving sends **one field-only Zendesk update**: score, topic, urgency, and the reason field
-  rewritten as "Corrected by a reviewer ... / Note ... / --- Agent's assessment --- ...". It also
-  replaces `ces_needs_review` with `ces_reviewed`.
-* **The log:** every agent score and every correction is a row in the SQLite `decisions` table.
-  Rows are only added, never changed. A correction keeps the values it replaced.
-  `/corrections.csv` exports all corrections, which is the raw material for tuning the rubric
-  later.
-* **Corrections and later scoring:** a correction does not post to Slack. It also does not make
-  the agent score again, because the agent's own field writes are not "activity". The next
-  customer comment or handoff does trigger a new score. That score overwrites the fields, and
-  the correction stays in the log.
+A full 3-run backtest on 91 tickets costs about $1.3 with Claude Sonnet (about $0.005 per ticket,
+2.9 s median latency).
 
-**Security:** the page binds to 127.0.0.1 and has **no login**. That is fine for a demo and not
-for production. In production it must sit behind the company's SSO or an authenticating proxy,
-and the reviewer's name must come from the session, not from a text box.
+**Against a real Zendesk and Slack:**
+
+```bash
+uv run python -m ces_agent.agent --zendesk real --notify slack score 123 456   # score, write back, escalate
+uv run python -m ces_agent.agent --zendesk real --notify slack poll --every 60
+uv run python -m ces_agent.notify send 123 --dry-run                           # preview a Slack alert
+uv run python -m ces_agent.review --zendesk real                               # review page
+uv run python -m ces_agent.zendesk_seed --dry-run                              # plan for loading demo tickets
+```
+
+### Zendesk setup
+
+1. Admin Center > Apps and integrations > APIs > OAuth clients > Add client. Kind:
+   Confidential. Grant type: Client credentials. Scopes: empty (all allowed) or including `read`
+   and `write`.
+2. Set `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_CLIENT_ID` and `ZENDESK_OAUTH_CLIENT_SECRET` in
+   `.env`. The access token is requested at runtime, kept in memory only, renewed before it
+   expires and once more on a 401, and never logged. API-token accounts can set `ZENDESK_EMAIL`
+   and `ZENDESK_API_TOKEN` instead.
+3. The four fields (`CES score`, `CES topic`, `CES urgency`, `CES reason`) are created on first
+   use, or found by title if they already exist. They are hidden from customers.
+4. On a single-agent trial, add a second agent first (see above).
+
+### Slack setup
+
+One Incoming Webhook per channel: `SLACK_WEBHOOK_BILLING`, `SLACK_WEBHOOK_HARDWARE`,
+`SLACK_WEBHOOK_ONBOARDING`, plus an optional `SLACK_WEBHOOK_DEFAULT` for the `other` topic, which
+otherwise goes to onboarding.
+
+* **Routing:** a missing team webhook fails loudly instead of posting to another team.
+* **Dedupe:** a ticket is posted the first time it is escalated, and again only if its score
+  goes up. Every attempt is logged in the SQLite `alerts` table.
+* **Privacy:** alerts never contain the requester's name or email. Email addresses and phone
+  numbers in free text are masked.
+* **Secrets:** webhook URLs are never printed.
+
+### Review page
+
+The review page lists the latest decision per ticket, with tickets that need review first.
+
+* **Correcting a score:** set CES, topic and urgency, and write a reason, which is required.
+  Saving sends one field-only Zendesk update and adds a `human` row to the `decisions` table. The
+  row keeps the values it replaced.
+* **Export:** `/corrections.csv` exports all corrections, which feed the next rubric revision.
+* **Security:** the page binds to 127.0.0.1 and **has no login**. Production needs SSO or an
+  authenticating proxy in front of it, and the reviewer's name must come from the session.
+
+## Limitations and next steps
+
+* **The labels are synthetic.** The expected answers come from rules over scenario factors, not
+  from a real support team. The backtest shows that the model applies the rubric. It does not
+  show that the rubric matches the client. Next step: shadow mode on the client's tickets, using
+  the leads' corrections as the real labels.
+* **A correction can be overwritten.** When new activity arrives on a ticket a lead has
+  corrected, the agent scores it again and overwrites the fields. The correction is kept in the
+  log, but not on the ticket. Planned fix: keep a corrected ticket pinned until a lead releases
+  it, or show the lead's value next to the new score.
+* **Scores run high in the middle range.** The model scores mid-range tickets about one point too
+  high, and its high-effort precision (69%) is below its recall (100%). Prompt changes are on hold
+  until real corrections exist. They must name the failure type they address and be checked on a
+  separate development set.
+* **Polling, not webhooks.** The agent polls the Zendesk search API. A `POST /webhooks/zendesk`
+  endpoint with signature check, and the matching trigger, are not built yet.
+* **No time-based re-score.** A ticket nobody touches keeps its score while the customer waits.
+  A separate daily sweep of open tickets would cover that.
+* **No end-to-end demo script yet** (`make demo`).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
