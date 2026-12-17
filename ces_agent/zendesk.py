@@ -5,7 +5,8 @@ dicts: a ticket with its "comments" and "audits" merged in, so the scorer and th
 (ces_agent/facts.py) never know which one they talk to.
 
 * FakeZendesk - JSON file (the synthetic dataset). Writes go to a separate state file.
-* RealZendesk - REST API v2 with email + API token.
+* RealZendesk - REST API v2. Default auth: OAuth client credentials (ZENDESK_OAUTH_CLIENT_ID /
+  ZENDESK_OAUTH_CLIENT_SECRET); an email + API token pair is accepted as an alternative.
 
 Write contract:
   ensure_fields()                  -> {"ces_score": id, "ces_topic": id, "ces_urgency": id}
@@ -25,6 +26,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
+
+import httpx
 
 if TYPE_CHECKING:
     from .decision import Decision
@@ -137,15 +140,70 @@ class ZendeskError(RuntimeError):
     pass
 
 
+class OAuthClientCredentials(httpx.Auth):
+    """httpx auth flow for a Zendesk confidential OAuth client (client_credentials grant).
+
+    The access token lives only in memory and is never logged. It is fetched on first use,
+    renewed shortly before `expires_in` runs out, and renewed once more if the API answers 401.
+    """
+
+    REFRESH_MARGIN_S = 60
+
+    def __init__(self, subdomain: str, client_id: str, client_secret: str, scope: str | None = None):
+        self.token_url = f"https://{subdomain}.zendesk.com/oauth/tokens"
+        self._form = {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
+        # No scope = whatever the client was granted. A client created with an empty scope list
+        # rejects ANY requested scope (even "read") with 400 invalid_scope.
+        if scope:
+            self._form["scope"] = scope
+        self._token: str | None = None
+        self._expires_at = 0.0
+        self.token_requests = 0
+
+    requires_response_body = True
+
+    def _token_request(self):
+        self.token_requests += 1
+        return httpx.Request("POST", self.token_url, json=self._form)
+
+    def _store(self, resp) -> None:
+        if resp.status_code != 200:
+            try:
+                d = resp.json()
+                detail = f"{d.get('error')}: {d.get('error_description')}"
+            except Exception:
+                detail = resp.text[:200]
+            raise ZendeskError(f"POST /oauth/tokens -> {resp.status_code}: {detail}")
+        data = resp.json()
+        self._token = data["access_token"]
+        exp = data.get("expires_in")
+        self._expires_at = time.monotonic() + exp - self.REFRESH_MARGIN_S if exp else float("inf")
+
+    def auth_flow(self, request):
+        if self._token is None or time.monotonic() >= self._expires_at:
+            self._store((yield self._token_request()))
+        request.headers["Authorization"] = f"Bearer {self._token}"
+        response = yield request
+        if response.status_code == 401:          # revoked or expired early: renew once, retry once
+            self._store((yield self._token_request()))
+            request.headers["Authorization"] = f"Bearer {self._token}"
+            yield request
+
+    def __repr__(self) -> str:                   # never show the secret or the token
+        return f"OAuthClientCredentials(token_url={self.token_url!r})"
+
+
 class RealZendesk:
-    """Zendesk REST API v2. Auth: `{email}/token` + API token (basic auth)."""
+    """Zendesk REST API v2.
 
-    def __init__(self, subdomain: str, email: str, api_token: str, transport=None, field_ids: dict | None = None):
-        import httpx
+    `auth` is an httpx auth object: OAuthClientCredentials (default, see from_env) or a
+    `("{email}/token", api_token)` tuple for accounts that use API tokens.
+    """
 
+    def __init__(self, subdomain: str, auth, transport=None, field_ids: dict | None = None):
         self.subdomain = subdomain
         self.http = httpx.Client(base_url=f"https://{subdomain}.zendesk.com/api/v2",
-                                 auth=(f"{email}/token", api_token), timeout=30, transport=transport)
+                                 auth=auth, timeout=30, transport=transport)
         self._users: dict[int, dict] = {}
         self._groups: dict[int, str] | None = None
         self._field_ids = {k: int(v) for k, v in (field_ids or {}).items() if v}
@@ -153,11 +211,21 @@ class RealZendesk:
     @classmethod
     def from_env(cls) -> "RealZendesk":
         env = os.environ
-        missing = [k for k in ("ZENDESK_SUBDOMAIN", "ZENDESK_EMAIL", "ZENDESK_API_TOKEN") if not env.get(k)]
+        sub = env.get("ZENDESK_SUBDOMAIN")
+        if env.get("ZENDESK_OAUTH_CLIENT_ID") or env.get("ZENDESK_OAUTH_CLIENT_SECRET"):
+            need = ("ZENDESK_SUBDOMAIN", "ZENDESK_OAUTH_CLIENT_ID", "ZENDESK_OAUTH_CLIENT_SECRET")
+        else:
+            need = ("ZENDESK_SUBDOMAIN", "ZENDESK_EMAIL", "ZENDESK_API_TOKEN")
+        missing = [k for k in need if not env.get(k)]
         if missing:
             raise ZendeskError(f"missing settings: {', '.join(missing)}")
+        if "ZENDESK_OAUTH_CLIENT_ID" in need:
+            auth = OAuthClientCredentials(sub, env["ZENDESK_OAUTH_CLIENT_ID"], env["ZENDESK_OAUTH_CLIENT_SECRET"],
+                                          env.get("ZENDESK_OAUTH_SCOPE") or None)
+        else:
+            auth = (f"{env['ZENDESK_EMAIL']}/token", env["ZENDESK_API_TOKEN"])
         ids = {k: env.get(f"ZENDESK_FIELD_{k.upper()}") for k in FIELD_TITLES}
-        return cls(env["ZENDESK_SUBDOMAIN"], env["ZENDESK_EMAIL"], env["ZENDESK_API_TOKEN"], field_ids=ids)
+        return cls(sub, auth, field_ids=ids)
 
     # http ------------------------------------------------------------------
     def request(self, method: str, path: str, **kw) -> dict:
@@ -261,3 +329,4 @@ def make_zendesk(mode: str | None = None, dataset: str | Path = "data/tickets.js
     if mode == "real":
         return RealZendesk.from_env()
     return FakeZendesk(dataset, **kw)
+

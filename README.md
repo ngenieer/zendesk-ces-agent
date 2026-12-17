@@ -60,3 +60,23 @@ In the backtests the flag covered about a third of tickets, every decision flip,
 wrong escalation decisions. The other 2 were predictions of 6 on gold-4 tickets: an alert the
 lead can dismiss, not a missed customer. The band was chosen from the same synthetic data it is evaluated on. Its width must be
 checked again on the client's tickets during shadow mode.
+
+## Zendesk authentication
+
+The default is a **confidential OAuth client with the client-credentials grant**: no user password
+or long-lived API token sits in the config.
+
+1. Admin Center > Apps and integrations > APIs > OAuth clients > Add client.
+   Client kind: Confidential. Grant type: Client credentials.
+   **Scopes: `read` and `write`.** An empty scope list grants nothing: the token is issued, but
+   every API call returns 403 "missing the following required scopes".
+2. Put `ZENDESK_SUBDOMAIN`, `ZENDESK_OAUTH_CLIENT_ID` and `ZENDESK_OAUTH_CLIENT_SECRET` in `.env`.
+
+At runtime the agent posts to `https://{subdomain}.zendesk.com/oauth/tokens` and sends the access
+token as `Authorization: Bearer`. The token is kept in memory only, renewed 60 s before
+`expires_in` runs out, and renewed once more if the API answers 401. It is never logged.
+`ZENDESK_OAUTH_SCOPE` is optional: if set, it must not exceed the client's scopes, or the token
+request fails with 400 `invalid_scope`.
+
+Accounts that use API tokens can leave the OAuth pair empty and set `ZENDESK_EMAIL` +
+`ZENDESK_API_TOKEN` instead (basic auth as `{email}/token`).

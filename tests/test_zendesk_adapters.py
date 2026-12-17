@@ -10,7 +10,8 @@ import pytest
 from ces_agent.decision import decide
 from ces_agent.facts import compute_facts
 from ces_agent.scorer import Assessment
-from ces_agent.zendesk import NOTE_MARKER, REVIEW_TAG, FakeZendesk, RealZendesk
+from ces_agent.zendesk import (NOTE_MARKER, REVIEW_TAG, FakeZendesk, OAuthClientCredentials, RealZendesk,
+                               ZendeskError)
 from ces_agent.zendesk_seed import Shifter
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +79,7 @@ class MockZendesk:
 def real(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     api = MockZendesk()
-    return RealZendesk("x", "a@example.com", "t", transport=httpx.MockTransport(api)), api
+    return RealZendesk("x", ("a@example.com/token", "t"), transport=httpx.MockTransport(api)), api
 
 
 def test_real_get_ticket_merges_comments_and_audits_with_paging_and_retry(real):
@@ -101,7 +102,7 @@ def test_real_ensure_fields_creates_once_then_reuses(real):
     assert {o["value"] for o in created[1]["custom_field_options"]} == {
         "ces_topic_billing", "ces_topic_hardware", "ces_topic_onboarding", "ces_topic_other"}
     # a second client finds them by title instead of creating duplicates
-    zd2 = RealZendesk("x", "a@example.com", "t", transport=httpx.MockTransport(api))
+    zd2 = RealZendesk("x", ("a@example.com/token", "t"), transport=httpx.MockTransport(api))
     assert zd2.ensure_fields() == ids
     assert len([1 for m, p, b in api.requests if m == "POST"]) == 3
 
@@ -147,3 +148,75 @@ def test_seed_shifter_moves_timestamps_and_written_dates():
     assert s.days == 16
     assert s.ts("2026-11-30T13:00:00Z") == "2026-12-16T13:00:00Z"
     assert s.text("We reopen on Friday 4 December.") == "We reopen on Sunday 20 December."
+
+
+# --- OAuth client credentials -------------------------------------------------
+
+def _oauth_api(expires_in=7200, reject_first_api_call=False, token_status=200):
+    calls, state = [], {"n": 0, "rejected": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/tokens":
+            body = json.loads(request.content)
+            calls.append(("token", body["grant_type"], body.get("scope")))
+            if token_status != 200:
+                return httpx.Response(token_status, json={"error": "invalid_client",
+                                                          "error_description": "Client authentication failed."})
+            state["n"] += 1
+            return httpx.Response(200, json={"access_token": f"tok{state['n']}", "token_type": "bearer",
+                                             "expires_in": expires_in})
+        calls.append(("api", request.headers.get("Authorization")))
+        if reject_first_api_call and not state["rejected"]:
+            state["rejected"] = True
+            return httpx.Response(401, json={"error": "invalid_token"})
+        return httpx.Response(200, json={"user": {"id": 1, "role": "admin"}})
+
+    return handler, calls
+
+
+def _oauth_client(handler):
+    auth = OAuthClientCredentials("x", "cid", "s3cret-value")
+    return RealZendesk("x", auth, transport=httpx.MockTransport(handler)), auth
+
+
+def test_oauth_fetches_token_once_and_sends_bearer():
+    handler, calls = _oauth_api()
+    zd, auth = _oauth_client(handler)
+    zd.me(); zd.me()
+    assert calls == [("token", "client_credentials", None), ("api", "Bearer tok1"), ("api", "Bearer tok1")]
+
+
+def test_oauth_renews_on_401_once_and_retries():
+    handler, calls = _oauth_api(reject_first_api_call=True)
+    zd, auth = _oauth_client(handler)
+    assert zd.me()["id"] == 1
+    assert [c[0] for c in calls] == ["token", "api", "token", "api"] and calls[-1][1] == "Bearer tok2"
+
+
+def test_oauth_renews_before_expiry(monkeypatch):
+    handler, calls = _oauth_api(expires_in=120)
+    zd, auth = _oauth_client(handler)
+    clock = [1000.0]
+    monkeypatch.setattr("ces_agent.zendesk.time.monotonic", lambda: clock[0])
+    zd.me()
+    clock[0] += 61                                   # past expires_in minus the 60s margin
+    zd.me()
+    assert auth.token_requests == 2 and calls[-1][1] == "Bearer tok2"
+
+
+def test_oauth_error_reports_code_without_secrets():
+    handler, _ = _oauth_api(token_status=401)
+    zd, auth = _oauth_client(handler)
+    with pytest.raises(ZendeskError) as e:
+        zd.me()
+    assert "401" in str(e.value) and "invalid_client" in str(e.value)
+    assert "s3cret" not in str(e.value) and "s3cret" not in repr(auth)
+
+
+def test_from_env_prefers_oauth(monkeypatch):
+    for k, v in {"ZENDESK_SUBDOMAIN": "x", "ZENDESK_OAUTH_CLIENT_ID": "cid",
+                 "ZENDESK_OAUTH_CLIENT_SECRET": "sec", "ZENDESK_API_TOKEN": "t", "ZENDESK_EMAIL": "a@example.com"}.items():
+        monkeypatch.setenv(k, v)
+    assert isinstance(RealZendesk.from_env().http.auth, OAuthClientCredentials)
+    monkeypatch.delenv("ZENDESK_OAUTH_CLIENT_ID"); monkeypatch.delenv("ZENDESK_OAUTH_CLIENT_SECRET")
+    assert not isinstance(RealZendesk.from_env().http.auth, OAuthClientCredentials)
